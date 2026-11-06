@@ -141,7 +141,7 @@ The statements mean:
 - `requires <Name>` names an item that the actor must supply, which differs from a permission that an event requires.
 - `as <tag>` names a rule, so that the `text` block can attach a rationale to it. A rule tag cannot repeat the name of a definition.
 
-A combination of an internal actor, an action, and an entity that is not passive is a hole in every world of the conditions that no rule covers. The language never reads silence as permission.
+A combination of an internal actor, an action, and an entity that is not passive is a hole in every world of the conditions that no rule covers. The language never reads silence as permission, because its purpose is to find the cases that the planner did not think of.
 
 A permission names something that an account may do, and an actor is a role that grants permissions:
 
@@ -266,7 +266,7 @@ Another policy, another attribute, an attribute given twice, or a `verified` or 
 
 Modules share one question by declaring it in a file that they import. An importing module reports the findings of an imported unknown only when one of its own statements assumes it, at the line of the file that declares it, and only the build of that file reports it as unreferenced.
 
-An unknown value is a parameter inside a rule, such as a limit or a count. A provisional decision lets the build pass, and the generated document lists the decision as an assumption until it is verified. An unknown structure is the existence of a concept or a relation between sets, and the build fails until the structure is decided, because a guessed structure would turn a passing build into a misleading one.
+An unknown value is a parameter inside a rule, such as a limit or a count. A provisional decision lets the build pass, and the generated document lists the decision as an assumption until it is verified. A provisional value changes what a rule says but not the shape of what the model checks, so every other check stays valid. An unknown structure is the existence of a concept or a relation between sets, and the build fails until the structure is decided, because a guessed structure would turn a passing build into a misleading one.
 
 ## Display text
 

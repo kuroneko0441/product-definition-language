@@ -466,6 +466,7 @@ class ExtensionTest(unittest.TestCase):
         self.assertFalse(any(f.blocking for f in findings))
         unverified = check(parse_module(text % "no"))
         self.assertEqual([(f.kind, f.message) for f in unverified], [("UNVERIFIED", "a is provisional and unverified, and nothing assumes it")])
+        self.assertEqual([f.level for f in unverified], ["confirmed"])
 
     def test_a_formula_statement_names_the_unknowns_it_assumes(self):
         unknown = 'unknown value a { label "기준" provisional "1" source "s" verified no }\n'

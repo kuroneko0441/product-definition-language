@@ -44,6 +44,7 @@ ORDERINGS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operat
 ENUMERATION_LIMIT = 20000
 SAMPLE_LIMIT = 6
 SYSTEM_LIMIT = 100000
+# Levels let a plan with open questions still show that its defined part is consistent and covers every case.
 LEVELS = ("poc", "logical", "usable", "confirmed")
 DEFAULT_LEVEL = "usable"
 KIND_LEVELS = {
@@ -2064,6 +2065,7 @@ def check_unknowns(module: Module, index: Index) -> list[Finding]:
         if imported and unknown.identifier not in referenced:
             continue
         unreferenced = unknown.policy == "value" and unknown.identifier not in referenced
+        # An unused unverified decision reports UNVERIFIED instead of UNREFERENCED, so it still bounds the confirmed level.
         unverified = "provisional" in attributes and attributes.get("verified") != "yes"
         if unreferenced and not unverified:
             findings.append(
