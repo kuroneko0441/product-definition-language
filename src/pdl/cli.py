@@ -92,13 +92,13 @@ def check_consistency(paths: list[Path]) -> bool:
         print(f"{error.path}:{error.line}: HOLE SYNTAX {error.message}")
     for path, error in plan.unreadable:
         print(f"{path}: cannot read the file: {error}", file=sys.stderr)
-    modules = plan.modules
     clean = not plan.errors and not plan.unreadable
-    findings = compare(modules)
+    findings = compare(plan.modules, plan.designs)
     for finding in findings:
         label = "HOLE" if finding.blocking else "NOTE"
         print(f"{finding.path}:{finding.line}: {label} {finding.kind} {finding.message}")
-    print(f"{len(modules)} modules compared, {sum(1 for f in findings if f.blocking)} inconsistencies")
+    counted = f"{len(plan.modules)} modules" + (f" and {len(plan.designs)} design files" if plan.designs else "")
+    print(f"{counted} compared, {sum(1 for f in findings if f.blocking)} inconsistencies")
     return clean and not any(finding.blocking for finding in findings)
 
 

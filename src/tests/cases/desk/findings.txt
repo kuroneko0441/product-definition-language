@@ -1,2 +1,0 @@
-customers.pdl:3: NOTE UNREFERENCED permission ViewCustomer is not required by any event, clause, or screen
-tickets.pdl:3: NOTE UNREFERENCED permission ViewTicket is not required by any event, clause, or screen

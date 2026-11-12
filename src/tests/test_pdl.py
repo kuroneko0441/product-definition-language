@@ -462,14 +462,20 @@ class ExtensionTest(unittest.TestCase):
         bad = base + "permit X Do R assuming a, c\n"
         self.assertEqual(blocking_kinds(bad), Counter({"UNDEFINED": 1}))
 
-    def test_unreferenced_value_unknown_is_a_note_and_not_a_hole(self):
+    def test_unreferenced_value_unknown_is_a_note_of_the_plan_and_not_a_hole(self):
         text = 'module m\nunknown value a { provisional "1" source "s" verified %s }'
-        findings = check(parse_module(text % "yes"))
-        self.assertEqual([f.kind for f in findings], ["UNREFERENCED"])
-        self.assertFalse(any(f.blocking for f in findings))
-        unverified = check(parse_module(text % "no"))
-        self.assertEqual([(f.kind, f.message) for f in unverified], [("UNVERIFIED", "a is provisional and unverified, and nothing assumes it")])
-        self.assertEqual([f.level for f in unverified], ["confirmed"])
+        verified = parse_module(text % "yes")
+        self.assertEqual(check(verified), [])
+        findings = compare([(Path("m.pdl"), verified)])
+        self.assertEqual(
+            [(f.kind, f.blocking, f.key, f.message) for f in findings],
+            [("UNREFERENCED", False, "UNREFERENCED:a", "unknown a is not assumed by any statement, clause, or screen of the plan")],
+        )
+        unverified = parse_module(text % "no")
+        self.assertEqual([(f.kind, f.message, f.level) for f in check(unverified)], [("UNVERIFIED", "a is provisional and unverified", "confirmed")])
+        self.assertEqual(compare([(Path("m.pdl"), unverified)]), [])
+        structure = parse_module('module m\nunknown structure a { source "s" }')
+        self.assertEqual(compare([(Path("m.pdl"), structure)]), [])
 
     def test_a_formula_statement_names_the_unknowns_it_assumes(self):
         unknown = 'unknown value a { label "기준" provisional "1" source "s" verified no }\n'
@@ -1867,7 +1873,10 @@ class DesignTest(unittest.TestCase):
             with contextlib.redirect_stdout(printed):
                 self.assertEqual(main(["build", str(root), "--output", str(output)]), 0)
                 self.assertEqual(main(["check", str(root / "counter.pdl")]), 0)
+                self.assertEqual(main(["consistency", str(root)]), 0)
             self.assertIn("counter: design checked", printed.getvalue())
+            self.assertIn("2 modules and 1 design files compared, 0 inconsistencies", printed.getvalue())
+            self.assertNotIn("UNREFERENCED", printed.getvalue())
             self.assertEqual(sorted(path.name for path in output.iterdir()), ["counter.md", "orders.md", "stock.md"])
             (root / "counter.pdl").write_text("design counter\nscreen S { shows Ghost }\n", encoding="utf-8")
             printed = io.StringIO()
@@ -1923,9 +1932,48 @@ class PermissionTest(unittest.TestCase):
             kinds = [kind for kind, _ in self.findings(MEMBERSHIP.replace(old, new))]
             self.assertIn("UNDEFINED", kinds, new)
 
-    def test_a_permission_that_nothing_requires_is_a_note(self):
-        findings = check(parse_module(MEMBERSHIP.replace(" @Read", "")))
-        self.assertEqual([(f.kind, f.blocking) for f in findings], [("UNREFERENCED", False)])
+    def test_a_permission_that_nothing_in_the_plan_requires_is_a_note(self):
+        unused = parse_module(MEMBERSHIP.replace(" @Read", ""))
+        self.assertEqual(check(unused), [])
+        findings = compare([(Path("membership.pdl"), unused)])
+        self.assertEqual(
+            [(f.kind, f.blocking, f.line, f.message) for f in findings],
+            [("UNREFERENCED", False, 3, "permission Read is not required by any event, clause, or screen of the plan")],
+        )
+        self.assertEqual(compare([(Path("membership.pdl"), parse_module(MEMBERSHIP))]), [])
+
+    def test_a_use_in_any_file_of_the_plan_keeps_a_name_referenced(self):
+        declaring = parse_module(
+            "module a\npermission View\nactor X\nE passive { f: Text }\n"
+            'unknown value u { provisional "1" source "s" verified yes }\n'
+        )
+        files = [(Path("a.pdl"), declaring)]
+        self.assertEqual([f.key for f in compare(files)], ["UNREFERENCED:View", "UNREFERENCED:u"])
+        redeclaring = parse_module("module b\npermission View\n")
+        self.assertEqual([f.key for f in compare([*files, (Path("b.pdl"), redeclaring)])], ["UNREFERENCED:View", "UNREFERENCED:u"])
+        using = parse_module(
+            "module b\npermission View\nE passive { f: Text }\nscreen S of E shows E.f @View\n"
+            'unknown value u { provisional "1" source "s" verified yes }\ninv i: all e in E: e = e assuming u\n'
+        )
+        self.assertEqual([f.kind for f in compare([*files, (Path("b.pdl"), using)])], ["REDECLARED"])
+        design = syntax.parse("design d\nscreen S @View {\nshows E.f\nassuming u\n}\n")
+        assert isinstance(design, Design)
+        self.assertEqual(compare(files, [(Path("d.pdl"), design)]), [])
+
+    def test_a_design_screen_is_defined_once_and_shares_no_name_with_a_concept(self):
+        module = parse_module("module a\nE passive { f: Text }\nS : {A, B}\nscreen Old of E shows E.f\n")
+        first = syntax.parse("design d\nscreen Board {}\nscreen S {}\nscreen Old {}\n")
+        second = syntax.parse("design e\nscreen Board {}\n")
+        assert isinstance(first, Design) and isinstance(second, Design)
+        findings = compare([(Path("a.pdl"), module)], [(Path("d.pdl"), first), (Path("e.pdl"), second)])
+        self.assertEqual(
+            [(f.kind, f.path.name, f.message) for f in findings],
+            [
+                ("INCONSISTENT", "d.pdl", "S is a design screen here and a enum at a.pdl:3"),
+                ("INCONSISTENT", "d.pdl", "Old is a design screen here and a screen at a.pdl:4"),
+                ("INCONSISTENT", "e.pdl", "design screen Board differs from d.pdl:2: a plan defines a screen once"),
+            ],
+        )
 
     def test_only_a_single_actor_grants(self):
         for statement in ("actor Dealer, Manager grants Approve", "external Hook grants Approve"):
@@ -1947,7 +1995,7 @@ class PermissionTest(unittest.TestCase):
             (Path("a.pdl"), parse_module("module a\npermission Approve\n")),
             (Path("b.pdl"), parse_module("module b\nactor Approve\n")),
         ]
-        self.assertEqual([f.kind for f in compare(modules)], ["INCONSISTENT"])
+        self.assertEqual([f.kind for f in compare(modules) if f.blocking], ["INCONSISTENT"])
 
 
 class ReferenceTest(unittest.TestCase):
@@ -2103,8 +2151,11 @@ class ConsistencyTest(unittest.TestCase):
         fixed = "module a\nDoc {\nowner: Text fixed\n}\n"
         self.assertEqual(self.kinds(fixed, "module b\nDoc {\nowner: Text\n}\n"), Counter({("INCONSISTENT", True): 1}))
         grants = "module a\npermission p\npermission q\nactor X grants %s\n"
-        self.assertEqual(self.kinds(grants % "p", (grants % "q").replace("module a", "module b")), Counter({("INCONSISTENT", True): 1}))
-        self.assertEqual(self.kinds(grants % "p", "module b\nactor X\n"), Counter())
+        unused = {("UNREFERENCED", False): 2}
+        self.assertEqual(
+            self.kinds(grants % "p", (grants % "q").replace("module a", "module b")), Counter({("INCONSISTENT", True): 1, **unused})
+        )
+        self.assertEqual(self.kinds(grants % "p", "module b\nactor X\n"), Counter(unused))
 
     def test_passive_flags_and_action_scopes_may_differ(self):
         self.assertEqual(self.kinds("module a\nDoc passive {}\n", "module b\nDoc {}\n"), Counter())

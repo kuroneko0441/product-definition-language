@@ -264,7 +264,7 @@ The policy is `value` or `structure`, and the attributes are:
 
 Another policy, another attribute, an attribute given twice, or a `verified` or `open` value other than the word `yes` or `no` is a syntax error. An unknown shares the names of the module, so an unknown named like another definition is a duplicate.
 
-Modules share one question by declaring it in a file that they import. An importing module reports the findings of an imported unknown only when one of its own statements assumes it, at the line of the file that declares it, and only the build of that file reports it as unreferenced.
+Modules share one question by declaring it in a file that they import. An importing module reports the findings of an imported unknown only when one of its own statements assumes it, at the line of the file that declares it.
 
 An unknown value is a parameter inside a rule, such as a limit or a count. A provisional decision lets the build pass, and the generated document lists the decision as an assumption until it is verified. A provisional value changes what a rule says but not the shape of what the model checks, so every other check stays valid. An unknown structure is the existence of a concept or a relation between sets, and the build fails until the structure is decided, because a guessed structure would turn a passing build into a misleading one.
 
@@ -373,8 +373,8 @@ A finding is one hole or one note that the compiler reports about a module, with
 
 The non-blocking kinds are notes:
 
-- `UNVERIFIED`: a provisional decision has not been confirmed by the business. The message also says when nothing assumes the unknown.
-- `UNREFERENCED`: a declared name that nothing uses, which is an unknown value that no statement or clause assumes and that `UNVERIFIED` does not report, or a permission that no event, clause, or screen requires.
+- `UNVERIFIED`: a provisional decision has not been confirmed by the business.
+- `UNREFERENCED`: a declared name that no file of the plan uses, which is an unknown value that no statement, clause, or screen assumes and that `UNVERIFIED` does not report, or a permission that no event, clause, or screen requires. Only `pdl consistency` reports it, because another module or a design file can use the name.
 - `LABEL_DIFFERS`: two modules label one name differently.
 - `REDECLARED`: two files declare one unknown, so the modules ask the question twice instead of sharing it through `import`.
 
@@ -390,6 +390,8 @@ Each kind except `UNREFERENCED`, `LABEL_DIFFERS`, and `REDECLARED` bounds the le
 ## Modules of one plan
 
 A plan splits into modules that the compiler builds one at a time, and `pdl consistency` compares them. Entities of the same name may list different fields, because a module lists only the slice of an entity that it uses, and a term is a stub that another module may model. Two modules conflict when they define one name as different kinds of thing, give an enum different values or stored texts, give a field different types, declare different keys, fix a shared field in one module only, give a constant different ranges, give one actor different permissions, describe one machine differently, or give one unknown a different policy, provisional decision, `verified` flag, or `open` flag, where an omitted flag means `no`. Whether an entity is passive and which actors and entities an action names may differ, because each module covers the permission rules of its own slice. The source of an unknown may differ, because one question can come from several places.
+
+`pdl consistency` also reads the design files of the plan. A screen that two design files define, or that shares its name with a definition of a module, is a conflict.
 
 ## Complete example
 

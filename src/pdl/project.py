@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .model import Design, EntityDefinition, Module
+from .model import Design, EntityDefinition, Module, Unknown
 from .syntax import UNKNOWN_FLAGS, PdlSyntaxError, parse
 
 UNKNOWN_COMPARED = ("provisional", "verified", "open")
@@ -63,6 +63,38 @@ def union(modules: list[Module]) -> Module:
             whole.field_labels = {**entity.field_labels, **whole.field_labels}
             whole.label = whole.label or entity.label
     return merged
+
+
+def statement_assumptions(module: Module) -> list[tuple[str, tuple[str, ...], int, list[str]]]:
+    owners: list[tuple[str, tuple[str, ...], int, list[str]]] = []
+    for kind, items in (
+        ("constant", module.constants),
+        ("screen", module.screens),
+        ("derivation", module.derivations),
+        ("invariant", module.invariants),
+        ("premise", module.premises),
+        ("property", module.assertions),
+    ):
+        owners += [(f"{kind} {item.name}", (item.name,), item.line, item.assumes) for item in items]
+    owners += [(f"law {law.identifier}", (law.identifier,), law.line, law.assumes) for law in module.laws]
+    owners += [(f"fair {machine}.{event}", (machine, event), line, assumes) for line, machine, event, assumes in module.fair]
+    return owners
+
+
+def referenced_unknowns(module: Module) -> set[str]:
+    referenced: set[str] = set()
+    for rule in module.rules:
+        referenced.update(rule.assumes)
+    for *_, assumes in statement_assumptions(module):
+        referenced.update(assumes)
+    for machine in module.machines:
+        for item in (*machine.transitions, *machine.handlings):
+            referenced.update(item.assumes)
+    return referenced
+
+
+def unverified(unknown: Unknown) -> bool:
+    return "provisional" in unknown.attributes and unknown.attributes.get("verified") != "yes"
 
 
 @dataclass
@@ -163,16 +195,58 @@ def difference(category: str, left: tuple, right: tuple) -> str:
         parts = [f"{label} differ" for label, a, b in zip(labels, left, right) if a != b]
     elif category == "unknown":
         parts = [f"{label} {a or 'none'} against {b or 'none'}" for label, a, b in zip(("policy", *UNKNOWN_COMPARED), left, right) if a != b]
+    elif category == "design screen":
+        parts.append("a plan defines a screen once")
     elif left != right:
         parts.append("the definitions differ")
     return "; ".join(parts)
 
 
-def compare(modules: list[tuple[Path, Module]]) -> list[ProjectFinding]:
+def collect_design(path: Path, design: Design) -> dict[str, Entry]:
+    entries: dict[str, Entry] = {}
+    for screen in design.screens:
+        entries.setdefault(screen.name, Entry(path, screen.line, "design screen", (), screen.label))
+    return entries
+
+
+def unused(modules: list[tuple[Path, Module]], designs: list[tuple[Path, Design]]) -> list[ProjectFinding]:
+    """Report each permission and each settled unknown value that no statement of any file of the plan uses."""
+    screens = [screen for _, design in designs for screen in design.screens]
+    required = {link.path for screen in screens for link in screen.links if link.kind == "opens"}
+    assumed = {name for screen in screens for name in screen.assumes}
+    for _, module in modules:
+        required.update(actor for screen in module.screens for actor in screen.actors)
+        required.update(actor for machine in module.machines for item in machine.transitions for actor in item.actors)
+        assumed |= referenced_unknowns(module)
+    findings: list[ProjectFinding] = []
+    reported: set[str] = set()
+
+    def note(path: Path, module: Module, name: str, line: int, message: str) -> None:
+        if module.locate(line)[0] is None and name not in reported:
+            reported.add(name)
+            findings.append(ProjectFinding("UNREFERENCED", message, path, line, blocking=False, subject=(name,)))
+
+    for path, module in modules:
+        for declaration in module.declarations:
+            if declaration.kind == "permission" and declaration.name not in required:
+                message = f"permission {declaration.name} is not required by any event, clause, or screen of the plan"
+                note(path, module, declaration.name, declaration.line, message)
+        for unknown in module.unknowns:
+            # An unverified decision already has its own note, so the plan reports it as unused only once it is verified.
+            if unknown.policy == "value" and unknown.identifier not in assumed and not unverified(unknown):
+                message = f"unknown {unknown.identifier} is not assumed by any statement, clause, or screen of the plan"
+                note(path, module, unknown.identifier, unknown.line, message)
+    return findings
+
+
+def compare(modules: list[tuple[Path, Module]], designs: list[tuple[Path, Design]] | None = None) -> list[ProjectFinding]:
     seen: dict[str, Entry] = {}
     findings: list[ProjectFinding] = []
-    for path, module in modules:
-        for name, entry in collect(path, module).items():
+    designs = designs or []
+    collected = [(path, collect(path, module)) for path, module in modules]
+    collected += [(path, collect_design(path, design)) for path, design in designs]
+    for path, entries in collected:
+        for name, entry in entries.items():
             first = seen.get(name)
             if first is None:
                 seen[name] = entry
@@ -226,6 +300,7 @@ def compare(modules: list[tuple[Path, Module]]) -> list[ProjectFinding]:
                         subject=(name,),
                     )
                 )
+    findings += unused(modules, designs)
     occurrences: dict[str, int] = {}
     for finding in findings:
         key = f"{finding.kind}:{'/'.join(finding.subject)}"

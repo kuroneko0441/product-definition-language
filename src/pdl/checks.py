@@ -11,7 +11,7 @@ from typing import assert_never
 from .ground import expand
 from .kernel import Action, Assign, Increase, Update
 from .solver import Block, TransitionSystem, Undecided, conflicting_laws, find_world
-from .project import Plan, beside, union
+from .project import Plan, beside, referenced_unknowns, statement_assumptions, union, unverified
 from .syntax import PdlSyntaxError, parse
 from .model import (
     And,
@@ -775,20 +775,6 @@ def check_actions(module: Module, index: Index) -> list[Finding]:
                             subject=(declaration.name, name),
                         )
                     )
-    required = {actor for screen in module.screens for actor in screen.actors}
-    required.update(actor for machine in module.machines for item in machine.transitions for actor in item.actors)
-    for declaration in module.declarations:
-        own = module.locate(declaration.line)[0] is None
-        if declaration.kind == "permission" and own and declaration.name not in required:
-            findings.append(
-                Finding(
-                    "UNREFERENCED",
-                    f"permission {declaration.name} is not required by any event, clause, or screen",
-                    declaration.line,
-                    blocking=False,
-                    subject=(declaration.name,),
-                )
-            )
     return findings
 
 
@@ -2095,34 +2081,6 @@ def check_laws(module: Module, index: Index) -> list[Finding]:
     return findings
 
 
-def statement_assumptions(module: Module) -> list[tuple[str, tuple[str, ...], int, list[str]]]:
-    owners: list[tuple[str, tuple[str, ...], int, list[str]]] = []
-    for kind, items in (
-        ("constant", module.constants),
-        ("screen", module.screens),
-        ("derivation", module.derivations),
-        ("invariant", module.invariants),
-        ("premise", module.premises),
-        ("property", module.assertions),
-    ):
-        owners += [(f"{kind} {item.name}", (item.name,), item.line, item.assumes) for item in items]
-    owners += [(f"law {law.identifier}", (law.identifier,), law.line, law.assumes) for law in module.laws]
-    owners += [(f"fair {machine}.{event}", (machine, event), line, assumes) for line, machine, event, assumes in module.fair]
-    return owners
-
-
-def referenced_unknowns(module: Module) -> set[str]:
-    referenced: set[str] = set()
-    for rule in module.rules:
-        referenced.update(rule.assumes)
-    for *_, assumes in statement_assumptions(module):
-        referenced.update(assumes)
-    for machine in module.machines:
-        for item in (*machine.transitions, *machine.handlings):
-            referenced.update(item.assumes)
-    return referenced
-
-
 def check_unknowns(module: Module, index: Index) -> list[Finding]:
     findings = []
     for owner, subject, line, assumes in statement_assumptions(module):
@@ -2134,19 +2092,6 @@ def check_unknowns(module: Module, index: Index) -> list[Finding]:
         imported = module.locate(unknown.line)[0] is not None
         if imported and unknown.identifier not in referenced:
             continue
-        unreferenced = unknown.policy == "value" and unknown.identifier not in referenced
-        # An unused unverified decision reports UNVERIFIED instead of UNREFERENCED, so it still bounds the confirmed level.
-        unverified = "provisional" in attributes and attributes.get("verified") != "yes"
-        if unreferenced and not unverified:
-            findings.append(
-                Finding(
-                    "UNREFERENCED",
-                    f"unknown {unknown.identifier} is not assumed by any rule, transition, constant, law, invariant, premise, property, fair event, screen, or derivation",
-                    unknown.line,
-                    blocking=False,
-                    subject=subject,
-                )
-            )
         title = unknown.identifier + (f" ({attributes['label']})" if "label" in attributes else "")
         if "source" not in attributes:
             findings.append(Finding("MISSING_SOURCE", f"unknown {unknown.identifier} has no source", unknown.line, subject=subject))
@@ -2157,12 +2102,11 @@ def check_unknowns(module: Module, index: Index) -> list[Finding]:
                 findings.append(
                     Finding("UNKNOWN_VALUE", f"unknown {unknown.identifier} has no provisional decision", unknown.line, subject=subject)
                 )
-            elif unverified:
-                unused = ", and nothing assumes it" if unreferenced else ""
+            elif unverified(unknown):
                 findings.append(
                     Finding(
                         "UNVERIFIED",
-                        f"{unknown.identifier} is provisional and unverified{unused}",
+                        f"{unknown.identifier} is provisional and unverified",
                         unknown.line,
                         blocking=False,
                         subject=subject,
