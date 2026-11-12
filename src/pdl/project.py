@@ -239,6 +239,24 @@ def unused(modules: list[tuple[Path, Module]], designs: list[tuple[Path, Design]
     return findings
 
 
+def untriggered(modules: list[tuple[Path, Module]], designs: list[tuple[Path, Design]]) -> list[ProjectFinding]:
+    """Report each event that a permission causes and no screen triggers, once the plan has a design file."""
+    triggered = {link.path for _, design in designs for screen in design.screens for link in screen.links if link.kind == "triggers"}
+    permissions = {d.name for _, module in modules for d in module.declarations if d.kind == "permission"}
+    findings: list[ProjectFinding] = []
+    for path, module in modules if designs else []:
+        for machine in module.machines:
+            for item in machine.transitions:
+                name = f"{machine.name}.{item.event}"
+                if name in triggered or not permissions.intersection(item.actors):
+                    continue
+                triggered.add(name)
+                source, line = module.locate(item.line)
+                message = f"no screen triggers {name}, which a permission causes"
+                findings.append(ProjectFinding("UNTRIGGERED", message, source or path, line, blocking=False, subject=(machine.name, item.event)))
+    return findings
+
+
 def compare(modules: list[tuple[Path, Module]], designs: list[tuple[Path, Design]] | None = None) -> list[ProjectFinding]:
     seen: dict[str, Entry] = {}
     findings: list[ProjectFinding] = []
@@ -300,7 +318,7 @@ def compare(modules: list[tuple[Path, Module]], designs: list[tuple[Path, Design
                         subject=(name,),
                     )
                 )
-    findings += unused(modules, designs)
+    findings += unused(modules, designs) + untriggered(modules, designs)
     occurrences: dict[str, int] = {}
     for finding in findings:
         key = f"{finding.kind}:{'/'.join(finding.subject)}"

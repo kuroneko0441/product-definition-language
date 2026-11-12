@@ -8,7 +8,7 @@ from unittest import mock
 
 import z3
 
-from pdl.checks import check, compile_text
+from pdl.checks import check, compile_text, kind_level
 from pdl.cli import check_consistency, main
 from pdl.project import beside, compare
 from pdl.render import render, render_design
@@ -1961,6 +1961,31 @@ class PermissionTest(unittest.TestCase):
         design = syntax.parse("design d\nscreen S @View {\nshows E.f\nassuming u\n}\n")
         assert isinstance(design, Design)
         self.assertEqual(compare(files, [(Path("d.pdl"), design)]), [])
+
+    def test_an_event_that_a_permission_causes_and_no_screen_triggers_is_a_note(self):
+        module = parse_module(
+            "module a\npermission Approve\nactor Clerk\nexternal Hook\nM : {A, B, C} init A final {C}\n"
+            "M.Go @Approve {\nM = A => M' = B\nelse reject\n}\n"
+            "M.End {\nM = B => M' = C @Clerk, Approve\nM = A => M' = C @Hook\nelse reject\n}\n"
+            "M.Skip @Clerk {\nM = A => M' = C\nelse reject\n}\n"
+        )
+        files = [(Path("a.pdl"), module)]
+        self.assertEqual(compare(files), [])
+        empty, partial, full = (
+            syntax.parse(f"design d\nscreen S @Approve {{ {links} }}\n")
+            for links in ("", "triggers M.Go", "triggers M.Go, M.End")
+        )
+        assert isinstance(empty, Design) and isinstance(partial, Design) and isinstance(full, Design)
+        self.assertEqual(
+            [(f.kind, f.blocking, f.line, f.key, f.message) for f in compare(files, [(Path("d.pdl"), empty)])],
+            [
+                ("UNTRIGGERED", False, 7, "UNTRIGGERED:M/Go", "no screen triggers M.Go, which a permission causes"),
+                ("UNTRIGGERED", False, 11, "UNTRIGGERED:M/End", "no screen triggers M.End, which a permission causes"),
+            ],
+        )
+        self.assertEqual([f.key for f in compare(files, [(Path("d.pdl"), partial)])], ["UNTRIGGERED:M/End"])
+        self.assertEqual(compare(files, [(Path("d.pdl"), full)]), [])
+        self.assertEqual(kind_level("UNTRIGGERED"), "")
 
     def test_a_design_screen_is_defined_once_and_shares_no_name_with_a_concept(self):
         module = parse_module("module a\nE passive { f: Text }\nS : {A, B}\nscreen Old of E shows E.f\n")

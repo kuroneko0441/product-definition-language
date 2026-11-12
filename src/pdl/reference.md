@@ -376,8 +376,9 @@ The non-blocking kinds are notes:
 - `LABEL_DIFFERS`: two modules label one name differently.
 - `REDECLARED`: two files declare one unknown, so the modules ask the question twice instead of sharing it through `import`.
 - `DEPRECATED`: a module holds a screen, which a later release refuses.
+- `UNTRIGGERED`: a permission causes an event that no screen triggers. `pdl consistency` reports it once the plan has a design file, and it leaves out an event that only actors cause, because an actor can be a background job without a screen.
 
-Each kind except `UNREFERENCED`, `LABEL_DIFFERS`, `REDECLARED`, and `DEPRECATED` bounds the level that a module reaches. A module reaches a level when no finding bounds that level or a lower one. The levels, from the lowest, are:
+Each kind except `UNREFERENCED`, `LABEL_DIFFERS`, `REDECLARED`, `DEPRECATED`, and `UNTRIGGERED` bounds the level that a module reaches. A module reaches a level when no finding bounds that level or a lower one. The levels, from the lowest, are:
 
 - `poc`: the defined parts do not contradict each other. `SYNTAX`, `UNDEFINED`, `DUPLICATE`, `CONTRADICTION`, `UNIT_MISMATCH`, `INCONSISTENT`, and `MISSING` bound it.
 - `logical`: every case is covered and checked. `UNCOVERED`, `UNHANDLED`, `OWNERLESS`, `INAPPLICABLE`, `UNREACHABLE`, `TRAP`, `OVERFLOW`, `INVARIANT_VIOLATED`, `ASSERTION_FAILED`, `SCENARIO_FAILED`, and `TOO_LARGE` bound it.
