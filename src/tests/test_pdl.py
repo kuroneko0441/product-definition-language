@@ -1,4 +1,5 @@
 import contextlib
+import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -12,6 +13,7 @@ from pdl.project import compare
 from pdl.render import render
 from pdl import syntax
 from pdl.format import to_text
+from pdl.model import Design, Module
 from pdl.syntax import PdlSyntaxError, parse_module
 
 LIBRARY = """
@@ -1657,6 +1659,98 @@ class SyntaxTest(unittest.TestCase):
             messages = [f.message for f in check(syntax.parse_module(base + statement + "\n")) if f.kind == "UNDEFINED"]
             self.assertTrue(any(part in message for message in messages), statement)
         self.assertEqual(to_text(module), to_text(syntax.parse_module(to_text(module))))
+
+
+EDI_INPUT = """
+design edi_input
+
+screen EdiInput @EditEdiRow, Clerk {
+    shows EdiRow.quantity, Record.note
+    triggers SplitMode.TurnOn, Task.Save
+    shows Standing
+    assuming toggle_scope
+}
+screen Blank {}
+
+text {
+    design "EDI 입력"
+    EdiInput "EDI 입력 화면" note "표 형태로 행을 입력한다."
+    EdiInput.EditEdiRow note "입력 권한이 있는 계정만 연다."
+    EdiInput.SplitMode.TurnOn note "표 상단의 토글로 실행한다."
+    EdiInput.Record.note note "마지막 칼럼에 표시한다."
+}
+"""
+
+
+class DesignSyntaxTest(unittest.TestCase):
+    def test_a_design_file_links_each_screen_to_the_names_of_the_plan(self):
+        design = syntax.parse(EDI_INPUT)
+        self.assertIsInstance(design, Design)
+        assert isinstance(design, Design)
+        screen, blank = design.screens
+        self.assertEqual((design.name, design.label, blank.links), ("edi_input", "EDI 입력", []))
+        self.assertEqual((screen.label, screen.note, screen.assumes), ("EDI 입력 화면", "표 형태로 행을 입력한다.", ["toggle_scope"]))
+        self.assertEqual(
+            [(link.kind, link.path, link.note) for link in screen.links],
+            [
+                ("opens", "EditEdiRow", "입력 권한이 있는 계정만 연다."),
+                ("opens", "Clerk", ""),
+                ("shows", "EdiRow.quantity", ""),
+                ("shows", "Record.note", "마지막 칼럼에 표시한다."),
+                ("triggers", "SplitMode.TurnOn", "표 상단의 토글로 실행한다."),
+                ("triggers", "Task.Save", ""),
+                ("shows", "Standing", ""),
+            ],
+        )
+
+    def test_a_design_file_prints_back_as_source(self):
+        printed = to_text(syntax.parse(EDI_INPUT))
+        self.assertEqual(to_text(syntax.parse(printed)), printed)
+        self.assertIn("    shows EdiRow.quantity, Record.note, Standing\n    triggers SplitMode.TurnOn, Task.Save\n", printed)
+        self.assertEqual(to_text(syntax.parse("design d\nscreen S {}\n")), "design d\n\nscreen S {\n}\n")
+
+    def test_a_file_that_starts_with_module_is_still_a_module(self):
+        self.assertIsInstance(syntax.parse("module m\nS : {A}\n"), Module)
+
+    def test_a_design_file_holds_only_screens_and_their_text(self):
+        for text, part in (
+            ("design d\nS : {A, B}\n", "holds only screens and a text block"),
+            ('design d\nunknown value u { source "s" provisional "p" }\n', "holds only screens and a text block"),
+            ("design d\n{\n", "holds only screens and a text block"),
+            ("design d\nscreen S of E shows E.f\n", "expected '{'"),
+            ("design d\nscreen S { hides E.f }\n", "takes shows, triggers, or assuming"),
+            ("design d\nscreen S { triggers Save }\n", "written as Machine.Event"),
+            ("design d\nscreen S { shows E.f\n", "unexpected end of input"),
+            ('design d\nscreen S { shows E.f }\ntext { S why "x" }\n', "S why, which it does not take"),
+            ('design d\nscreen S { shows E.f }\ntext { S.E.f "필드" }\n', "S.E.f a label, which it does not take"),
+            ('design d\nscreen S { shows E.f }\ntext { S.E.g note "x" }\n', "not a link of screen S"),
+            ('design d\nscreen S { shows E.f }\ntext { E "엔티티" }\n', "not a screen of this design"),
+            ('design d\nscreen S {}\ntext { design note "x" }\n', "design note, which it does not take"),
+        ):
+            with self.assertRaises(PdlSyntaxError, msg=text) as raised:
+                syntax.parse(text)
+            self.assertIn(part, raised.exception.message, text)
+
+    def test_a_module_holds_no_design_screen_and_imports_no_design_file(self):
+        for statement in ("screen S @X {\nshows E.f\n}", "screen S {\nshows E.f\n}"):
+            with self.assertRaises(PdlSyntaxError, msg=statement) as raised:
+                syntax.parse_module("module m\nactor X\nE passive { f: Text }\n" + statement + "\n")
+            self.assertIn("only a design file holds", raised.exception.message)
+        with self.assertRaises(PdlSyntaxError) as raised:
+            syntax.parse_module("design d\nscreen S {}\n")
+        self.assertIn("a design file is not a module", raised.exception.message)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "d.pdl").write_text("design d\nscreen S {}\n", encoding="utf-8")
+            with self.assertRaises(PdlSyntaxError) as raised:
+                syntax.parse_module('module m\nimport "d.pdl"\n', root / "m.pdl")
+            self.assertIn("a design file is not a module", raised.exception.message)
+
+    def test_a_module_keeps_note_as_a_name(self):
+        module = syntax.parse_module('module m\nRecord passive { note: Text }\ntext { Record.note "비고" }\n')
+        self.assertEqual(module.entities[0].field_labels, {"note": "비고"})
+        with self.assertRaises(PdlSyntaxError):
+            syntax.parse_module('module m\nRecord passive { note: Text }\ntext { Record note "x" }\n')
 
 
 MEMBERSHIP = """

@@ -71,6 +71,31 @@ class Screen:
 
 
 @dataclass
+class Link:
+    line: int
+    kind: str
+    path: str
+    note: str = ""
+
+
+@dataclass
+class DesignScreen:
+    line: int
+    name: str
+    links: list[Link] = field(default_factory=list)
+    assumes: list[str] = field(default_factory=list)
+    label: str = ""
+    note: str = ""
+
+
+@dataclass
+class Design:
+    name: str
+    label: str = ""
+    screens: list[DesignScreen] = field(default_factory=list)
+
+
+@dataclass
 class Declaration:
     line: int
     kind: str

@@ -15,6 +15,8 @@ from .model import (
     Constant,
     Declaration,
     Derivation,
+    Design,
+    DesignScreen,
     EntityDefinition,
     EnumDefinition,
     Eventually,
@@ -28,6 +30,7 @@ from .model import (
     Invariant,
     JointScenario,
     Law,
+    Link,
     Machine,
     Module,
     Not,
@@ -57,6 +60,8 @@ WORD_ALIASES = {"∀": "all", "∃": "some", "∈": "in"}
 COMPARISON_OPERATORS = ("=", "!=", "<", "<=", ">", ">=")
 LAW_OPERATORS = ("=", "<", ">", "<=", ">=")
 TEXT_ATTRIBUTES = ("why", "stored", "after", "mixed")
+DESIGN_TEXT_ATTRIBUTES = (*TEXT_ATTRIBUTES, "note")
+LINK_KINDS = ("shows", "triggers")
 UNKNOWN_POLICIES = ("structure", "value")
 UNKNOWN_ATTRIBUTES = ("label", "source", "provisional", "verified", "open")
 UNKNOWN_FLAGS = ("verified", "open")
@@ -177,6 +182,7 @@ class Parser:
         self.blocks: list[Block] = []
         self.runs: list[Run] = []
         self.texts: list[TextEntry] = []
+        self.text_attributes = TEXT_ATTRIBUTES
         self.tags: dict[tuple[str, ...], list] = {}
         self.defaults: dict[str, Clause] = {}
         self.named_texts: dict[str, int] = {}
@@ -353,7 +359,71 @@ class Parser:
             raise PdlSyntaxError(token.line, f"expected a comparison or in but found {token.value!r}")
         return Atom(left, token.value, self.path())
 
+    def design(self) -> Design:
+        self.expect("design")
+        design = Design(name=self.word())
+        self.text_attributes = DESIGN_TEXT_ATTRIBUTES
+        while (token := self.peek()) is not None:
+            if token.kind == "word" and token.value == "screen":
+                self.design_screen(design)
+            elif token.kind == "word" and token.value == "text":
+                self.text(design)
+            else:
+                raise PdlSyntaxError(token.line, f"a design file holds only screens and a text block, not {token.value!r}")
+        for entry in self.texts:
+            self.place_design_text(design, entry)
+        return design
+
+    def design_screen(self, design: Design) -> None:
+        line = self.expect("screen").line
+        screen = DesignScreen(line, self.word())
+        if self.accept("@"):
+            screen.links += [Link(line, "opens", name) for name in self.comma_words()]
+        self.expect("{")
+        while not self.accept("}"):
+            token = self.advance()
+            if token.kind == "word" and token.value in LINK_KINDS:
+                screen.links.append(self.link(token))
+                while self.accept(","):
+                    screen.links.append(self.link(token))
+            elif token.kind == "word" and token.value == "assuming":
+                screen.assumes += self.comma_words()
+            else:
+                raise PdlSyntaxError(token.line, f"screen {screen.name} takes shows, triggers, or assuming, not {token.value!r}")
+        design.screens.append(screen)
+
+    def link(self, keyword: Token) -> Link:
+        path = self.path()
+        if keyword.value == "triggers" and path.count(".") != 1:
+            raise PdlSyntaxError(keyword.line, f"a screen triggers an event written as Machine.Event, not {path}")
+        return Link(keyword.line, keyword.value, path)
+
+    def place_design_text(self, design: Design, entry: TextEntry) -> None:
+        name = ".".join(entry.key)
+        label = entry.attributes.get("label", "")
+        note = entry.attributes.get("note", "")
+        if entry.key == ["design"]:
+            self.refuse_unused(entry, {"label"})
+            design.label = label
+            return
+        screen = next((screen for screen in design.screens if screen.name == entry.key[0]), None)
+        if screen is None:
+            raise PdlSyntaxError(entry.line, f"text names {name}, which is not a screen of this design")
+        if len(entry.key) == 1:
+            self.refuse_unused(entry, {"label", "note"})
+            screen.label, screen.note = label, note
+            return
+        path = ".".join(entry.key[1:])
+        links = [link for link in screen.links if link.path == path]
+        if not links:
+            raise PdlSyntaxError(entry.line, f"text names {name}, which is not a link of screen {screen.name}")
+        self.refuse_unused(entry, {"note"})
+        for link in links:
+            link.note = note
+
     def module(self) -> Module:
+        if (token := self.peek()) is not None and self.at("design"):
+            raise PdlSyntaxError(token.line, "a design file is not a module, so nothing imports it or builds it as one")
         self.expect("module")
         module = Module(name=self.word())
         statements = {
@@ -667,6 +737,8 @@ class Parser:
     def screen(self, module: Module) -> None:
         line = self.expect("screen").line
         name = self.word()
+        if self.at("@") or self.at("{"):
+            raise PdlSyntaxError(line, f"screen {name} is written in the form that only a design file holds")
         self.expect("of")
         entity = self.word()
         self.expect("shows")
@@ -730,7 +802,7 @@ class Parser:
         module.constants.append(Constant(line, name, low, high, assumes=self.assumptions()))
         module.definitions.append(("const", name, line))
 
-    def text(self, module: Module) -> None:
+    def text(self, _: Module | Design) -> None:
         self.expect("text")
         self.expect("{")
         while not self.accept("}"):
@@ -742,7 +814,7 @@ class Parser:
                 following = self.peek()
                 if following is not None and following.kind == "string":
                     attribute = "label"
-                elif following is not None and following.kind == "word" and following.value in TEXT_ATTRIBUTES:
+                elif following is not None and following.kind == "word" and following.value in self.text_attributes:
                     attribute = self.word()
                 else:
                     break
@@ -965,3 +1037,10 @@ def parse_module(text: str, source: Path | None = None) -> Module:
             path, line = module.locate(error.line)
             raise PdlSyntaxError(line, error.message, path or source) from None
     return module
+
+
+def parse(text: str, source: Path | None = None) -> Module | Design:
+    tokens = tokenize(text)
+    if tokens and tokens[0].kind == "word" and tokens[0].value == "design":
+        return Parser(tokens).design()
+    return parse_module(text, source)

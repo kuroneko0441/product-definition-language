@@ -7,6 +7,7 @@ from .model import (
     And,
     Atom,
     Can,
+    Design,
     Eventually,
     Exists,
     ForAll,
@@ -63,6 +64,30 @@ def assuming(names: list[str]) -> str:
     return f" assuming {', '.join(names)}" if names else ""
 
 
+def text_entries(key: str, label: str = "", **attributes: str) -> list[str]:
+    parts = [quoted(label)] if label else []
+    parts += [f"{name} {quoted(value)}" for name, value in attributes.items() if value]
+    return [f"    {key} {' '.join(parts)}"] if parts else []
+
+
+def design_text(design: Design) -> str:
+    lines = [f"design {design.name}", ""]
+    texts = text_entries("design", design.label)
+    for screen in design.screens:
+        paths = {kind: [link.path for link in screen.links if link.kind == kind] for kind in ("opens", "shows", "triggers")}
+        lines.append(f"screen {screen.name}" + (f" @{', '.join(paths['opens'])}" if paths["opens"] else "") + " {")
+        lines += [f"    {kind} {', '.join(paths[kind])}" for kind in ("shows", "triggers") if paths[kind]]
+        if screen.assumes:
+            lines.append(f"    assuming {', '.join(screen.assumes)}")
+        lines += ["}", ""]
+        texts += text_entries(screen.name, screen.label, note=screen.note)
+        for link in screen.links:
+            texts += text_entries(f"{screen.name}.{link.path}", note=link.note)
+    if texts:
+        lines += ["text {", *texts, "}", ""]
+    return "\n".join(lines).rstrip() + "\n"
+
+
 class Writer:
     def __init__(self, module: Module):
         self.module = module
@@ -70,10 +95,7 @@ class Writer:
         self.texts: list[str] = []
 
     def text(self, key: str, label: str = "", **attributes: str) -> None:
-        parts = [quoted(label)] if label else []
-        parts += [f"{name} {quoted(value)}" for name, value in attributes.items() if value]
-        if parts:
-            self.texts.append(f"    {key} {' '.join(parts)}")
+        self.texts += text_entries(key, label, **attributes)
 
     def section(self, lines: list[str]) -> None:
         if lines:
@@ -253,5 +275,7 @@ class Writer:
         return "\n".join(self.lines).rstrip() + "\n"
 
 
-def to_text(module: Module, imports: bool = True) -> str:
+def to_text(module: Module | Design, imports: bool = True) -> str:
+    if isinstance(module, Design):
+        return design_text(module)
     return Writer(module).write(imports)
