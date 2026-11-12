@@ -1,0 +1,22 @@
+design portal
+
+screen NoticeList @ViewNotice {
+    shows Notice.title
+}
+
+screen RateList @ViewRate {
+    shows Rate.percent
+}
+
+screen MemberReview @ApprovePartner {
+    shows Membership, MemberKind
+    triggers Membership.Approve, Membership.Return
+}
+
+text {
+    design "파트너 포털"
+    NoticeList "공지사항 목록"
+    RateList "수수료율 목록"
+    MemberReview "파트너 신청 심사" note "승인 대기인 신청만 목록에 보여 준다."
+    MemberReview.Membership.Return note "반려 사유를 입력한 뒤에 실행한다."
+}

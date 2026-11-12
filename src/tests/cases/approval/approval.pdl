@@ -27,9 +27,6 @@ Membership.Return @ApprovePartner {
     else reject
 }
 
-screen NoticeList of Notice shows Notice.title @ViewNotice
-screen RateList of Rate shows Rate.percent @ViewRate
-
 run approved: Membership = General -> Apply, Approve -> Membership = Partner
 
 text {
@@ -53,6 +50,4 @@ text {
     Membership.Apply "파트너 신청"
     Membership.Approve "승인"
     Membership.Return "반려"
-    NoticeList "공지사항 목록"
-    RateList "수수료율 목록"
 }

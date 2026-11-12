@@ -152,7 +152,6 @@ Member.Approve @ApprovePartner {
     Member = Applied => Member' = Partner
     else reject
 }
-screen NoticeList of Notice shows Notice.title @ViewNotice
 ```
 
 The statements mean:
@@ -233,7 +232,6 @@ The statements look like this:
 ```
 derive Standing of Reader from LoanState mixed Mixed
 derive Total of Settlement : Money from SettlementRow, Adjustment.amount
-screen LoanList of LoanRecord shows LoanRecord.state, Standing
 ```
 
 The statements mean:
@@ -241,7 +239,7 @@ The statements mean:
 - `derive … from <Enum> mixed <Value>` defines a status of an entity that is computed from the enum values of its linked rows. The status takes the given extra value when the rows differ.
 - `derive … : <Type> from <sources>` declares a value of an entity that is computed and not stored. It names the type and the entities, fields, and other computed values that the value is computed from.
 - A source of a computed value is linked to the entity by a field in either direction.
-- `screen` lists what a screen displays, which are fields, enums, and derived values, so that every shown item is checked against the model. An `@` list after the shown items names the actors or permissions that open the screen.
+- `screen <Name> of <Entity> shows <items> @<openers>` inside a module is the earlier form of a screen. The compiler still accepts it and reports `DEPRECATED`, because a screen belongs in a design file.
 
 A computed value states its inputs and never its calculation, because calculation logic is outside the scope of the language.
 
@@ -377,8 +375,9 @@ The non-blocking kinds are notes:
 - `UNREFERENCED`: a declared name that no file of the plan uses, which is an unknown value that no statement, clause, or screen assumes and that `UNVERIFIED` does not report, or a permission that no event, clause, or screen requires. Only `pdl consistency` reports it, because another module or a design file can use the name.
 - `LABEL_DIFFERS`: two modules label one name differently.
 - `REDECLARED`: two files declare one unknown, so the modules ask the question twice instead of sharing it through `import`.
+- `DEPRECATED`: a module holds a screen, which a later release refuses.
 
-Each kind except `UNREFERENCED`, `LABEL_DIFFERS`, and `REDECLARED` bounds the level that a module reaches. A module reaches a level when no finding bounds that level or a lower one. The levels, from the lowest, are:
+Each kind except `UNREFERENCED`, `LABEL_DIFFERS`, `REDECLARED`, and `DEPRECATED` bounds the level that a module reaches. A module reaches a level when no finding bounds that level or a lower one. The levels, from the lowest, are:
 
 - `poc`: the defined parts do not contradict each other. `SYNTAX`, `UNDEFINED`, `DUPLICATE`, `CONTRADICTION`, `UNIT_MISMATCH`, `INCONSISTENT`, and `MISSING` bound it.
 - `logical`: every case is covered and checked. `UNCOVERED`, `UNHANDLED`, `OWNERLESS`, `INAPPLICABLE`, `UNREACHABLE`, `TRAP`, `OVERFLOW`, `INVARIANT_VIOLATED`, `ASSERTION_FAILED`, `SCENARIO_FAILED`, and `TOO_LARGE` bound it.

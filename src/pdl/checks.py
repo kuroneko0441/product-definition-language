@@ -63,7 +63,7 @@ KIND_LEVELS = {
     **dict.fromkeys(("UNKNOWN_STRUCTURE", "UNKNOWN_VALUE", "MISSING_SOURCE"), "usable"),
     "UNVERIFIED": "confirmed",
 }
-NOTE_KINDS = ("UNREFERENCED", "LABEL_DIFFERS", "REDECLARED")
+NOTE_KINDS = ("UNREFERENCED", "LABEL_DIFFERS", "REDECLARED", "DEPRECATED")
 
 
 def kind_level(kind: str) -> str:
@@ -713,6 +713,8 @@ def check_views(module: Module, index: Index) -> list[Finding]:
                 )
             )
     for screen in module.screens:
+        message = f"screen {screen.name} is written in a module, which a later release refuses, so move it to a design file"
+        findings.append(Finding("DEPRECATED", message, screen.line, blocking=False, subject=(screen.name,)))
         if screen.entity not in index.entities:
             findings.append(
                 Finding(

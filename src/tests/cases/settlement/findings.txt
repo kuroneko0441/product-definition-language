@@ -1,0 +1,1 @@
+15: NOTE DEPRECATED screen Totals is written in a module, which a later release refuses, so move it to a design file

@@ -1918,9 +1918,11 @@ class PermissionTest(unittest.TestCase):
         return [(f.kind, f.message) for f in check(parse_module(text))]
 
     def test_an_event_or_a_screen_names_a_permission_that_actors_grant(self):
-        self.assertEqual(self.findings(MEMBERSHIP), [])
+        moved = "screen Notices is written in a module, which a later release refuses, so move it to a design file"
+        self.assertEqual(self.findings(MEMBERSHIP), [("DEPRECATED", moved)])
+        self.assertEqual([(f.blocking, f.level) for f in check(parse_module(MEMBERSHIP))], [(False, "")])
         ungranted = MEMBERSHIP.replace("actor Manager grants Approve, Read", "actor Manager")
-        self.assertEqual(self.findings(ungranted), [])
+        self.assertEqual(self.findings(ungranted), [("DEPRECATED", moved)])
 
     def test_a_name_that_is_not_declared_is_undefined(self):
         for old, new in (
@@ -1934,7 +1936,7 @@ class PermissionTest(unittest.TestCase):
 
     def test_a_permission_that_nothing_in_the_plan_requires_is_a_note(self):
         unused = parse_module(MEMBERSHIP.replace(" @Read", ""))
-        self.assertEqual(check(unused), [])
+        self.assertNotIn("UNREFERENCED", [f.kind for f in check(unused)])
         findings = compare([(Path("membership.pdl"), unused)])
         self.assertEqual(
             [(f.kind, f.blocking, f.line, f.message) for f in findings],
