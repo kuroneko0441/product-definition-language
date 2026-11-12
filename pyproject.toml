@@ -1,6 +1,6 @@
 [project]
 name = "plan-definition-language"
-version = "0.5.1"
+version = "0.6.0"
 description = "Compiler that finds holes in plan definitions and renders hole-free modules."
 readme = "README.md"
 requires-python = ">=3.11"

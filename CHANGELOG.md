@@ -2,6 +2,22 @@
 
 This file records the notable changes of each release of the plan definition language (PDL) compiler. Each release is tagged `v<version>` in the Git repository.
 
+## 0.6.0 - 2026-11-12
+
+This release adds the following features:
+
+- A design file, which starts with `design <name>`, lists the screens of a plan. Each screen names the actors or permissions that open it, the items it shows, and the events it triggers, and each name is checked against every module in the directory of the file.
+- A `text` entry of a design file takes a `note` on a screen or on one link of a screen.
+- `pdl build` writes a document from a design file, which lists the links of each screen with the module that defines each one.
+- `pdl consistency` reads the design files of a plan. It reports `INCONSISTENT` for a screen that two design files define or that shares its name with a definition of a module, and `UNTRIGGERED` for an event that a permission causes and no screen triggers.
+- The reference states which layer a rule belongs to: a rule that still holds when a screen is replaced belongs in a module.
+
+This release changes the following behavior:
+
+- `pdl consistency` reports `UNREFERENCED` instead of `pdl build` and `pdl check`, and counts the uses in every module and design file of the plan.
+- An unverified unknown that nothing assumes is reported as `UNVERIFIED` without the remark that nothing assumes it.
+- A screen inside a module is reported as `DEPRECATED`, and a later release refuses it.
+
 ## 0.5.1 - 2026-10-21
 
 This release changes the following behavior:
