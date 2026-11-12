@@ -8,14 +8,13 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from .checks import DEFAULT_LEVEL, LEVELS, Finding, achieved, compile_text
-from .model import Module
-from .project import compare
+from .model import Design, Module
+from .project import beside, compare, load
 from .reference import reference
-from .render import render
-from .syntax import PdlSyntaxError, parse_module
+from .render import render, render_design
 
 
-def read_module(path: Path, require: str = DEFAULT_LEVEL) -> tuple[Module | None, list[Finding]] | None:
+def read_module(path: Path, require: str = DEFAULT_LEVEL) -> tuple[Module | Design | None, list[Finding]] | None:
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
@@ -50,7 +49,9 @@ def process(path: Path, options: argparse.Namespace, records: list[dict]) -> boo
             label = "HOLE" if finding.blocking else "NOTE"
             print(f"{finding.path or path}:{finding.line}: {label} {finding.kind} {finding.message}")
     failed = any(finding.blocking for finding in findings)
-    if human and module is not None:
+    if human and isinstance(module, Design):
+        print(f"{module.name}: design {'has holes' if failed else 'checked'}")
+    elif human and module is not None:
         print(f"{module.name}: reaches {achieved([finding.level for finding in findings]) or 'no level'}")
     if module is None or options.command == "check":
         return not failed
@@ -61,7 +62,11 @@ def process(path: Path, options: argparse.Namespace, records: list[dict]) -> boo
     options.output.mkdir(parents=True, exist_ok=True)
     suffix = ".draft.md" if failed else ".md"
     target = options.output / f"{module.name}{suffix}"
-    target.write_text(render(module, findings, options.language, draft=failed), encoding="utf-8")
+    if isinstance(module, Design):
+        document = render_design(module, beside(path), findings, options.language, draft=failed)
+    else:
+        document = render(module, findings, options.language, draft=failed)
+    target.write_text(document, encoding="utf-8")
     if human:
         print(f"{module.name}: {'draft written to' if failed else 'built'} {target}")
     return not failed
@@ -82,17 +87,13 @@ def expand(paths: list[Path]) -> list[Path]:
 
 
 def check_consistency(paths: list[Path]) -> bool:
-    modules = []
-    clean = True
-    for path in expand(paths):
-        try:
-            modules.append((path, parse_module(path.read_text(encoding="utf-8"), path)))
-        except PdlSyntaxError as error:
-            print(f"{error.path or path}:{error.line}: HOLE SYNTAX {error.message}")
-            clean = False
-        except (OSError, UnicodeDecodeError) as error:
-            print(f"{path}: cannot read the file: {error}", file=sys.stderr)
-            clean = False
+    plan = load(expand(paths))
+    for error in plan.errors:
+        print(f"{error.path}:{error.line}: HOLE SYNTAX {error.message}")
+    for path, error in plan.unreadable:
+        print(f"{path}: cannot read the file: {error}", file=sys.stderr)
+    modules = plan.modules
+    clean = not plan.errors and not plan.unreadable
     findings = compare(modules)
     for finding in findings:
         label = "HOLE" if finding.blocking else "NOTE"

@@ -1,0 +1,32 @@
+module door
+
+actor Guard
+
+Visitor key (id) passive {
+    id: Text
+    name: Text
+}
+
+Door : {Closed, Open} init Closed cyclic
+
+Door.Unlock @Guard {
+    Door = Closed => Door' = Open
+    else reject
+}
+Door.Lock @Guard {
+    Door = Open => Door' = Closed
+    else reject
+}
+
+text {
+    module "문"
+    Guard "경비원"
+    Visitor "방문자"
+    Visitor.id "식별자"
+    Visitor.name "이름"
+    Door "문"
+    Door.Closed "닫힘"
+    Door.Open "열림"
+    Door.Unlock "열기"
+    Door.Lock "잠그기"
+}

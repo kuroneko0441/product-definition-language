@@ -1,0 +1,21 @@
+design desk
+
+screen TicketBoard @ViewTicket {
+    shows Ticket.title, Customer.name, Customer.contact, Progress
+    triggers Progress.Solve, Progress.Close
+}
+
+screen CustomerCard @ViewCustomer, Agent {
+    shows Customer.name, Customer.grade, Account
+    triggers Account.Suspend, Account.Restore, Progress.Reopen
+}
+
+text {
+    design "상담 데스크"
+    TicketBoard "문의 보드" note "문의를 상태별 열로 나누어 카드로 보여 준다."
+    TicketBoard.Customer.contact note "카드를 펼쳤을 때만 보여 준다."
+    TicketBoard.Progress.Solve note "카드를 해결 열로 끌어 옮겨 실행한다."
+    CustomerCard "고객 카드" note "문의 보드의 고객 이름을 누르면 열린다."
+    CustomerCard.Agent note "상담원은 자신이 맡은 문의의 고객만 연다."
+    CustomerCard.Progress.Reopen note "고객의 해결된 문의 목록에서 실행한다."
+}

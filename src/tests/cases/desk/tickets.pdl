@@ -1,0 +1,51 @@
+module tickets
+
+permission ViewTicket, HandleTicket
+actor Agent grants ViewTicket, HandleTicket
+
+Customer key (id) passive {
+    id: Text
+    contact: Text
+}
+
+Ticket key (id) passive {
+    id: Text
+    title: Text
+    customer: Customer
+}
+
+Progress : {Open, Solved, Closed} init Open final {Closed}
+
+Progress.Solve @HandleTicket {
+    Progress = Open => Progress' = Solved
+    else reject
+}
+Progress.Reopen @HandleTicket {
+    Progress = Solved => Progress' = Open
+    else reject
+}
+Progress.Close @HandleTicket {
+    Progress = Solved => Progress' = Closed
+    else reject
+}
+
+text {
+    module "문의 처리"
+    ViewTicket "문의 조회"
+    HandleTicket "문의 처리"
+    Agent "상담원"
+    Customer "고객"
+    Customer.id "식별자"
+    Customer.contact "연락처"
+    Ticket "문의"
+    Ticket.id "식별자"
+    Ticket.title "제목"
+    Ticket.customer "고객"
+    Progress "문의 상태"
+    Progress.Open "접수"
+    Progress.Solved "해결"
+    Progress.Closed "종료"
+    Progress.Solve "해결 처리"
+    Progress.Reopen "다시 열기"
+    Progress.Close "종료 처리"
+}

@@ -11,13 +11,16 @@ from typing import assert_never
 from .ground import expand
 from .kernel import Action, Assign, Increase, Update
 from .solver import Block, TransitionSystem, Undecided, conflicting_laws, find_world
-from .syntax import PdlSyntaxError, parse_module
+from .project import Plan, beside, union
+from .syntax import PdlSyntaxError, parse
 from .model import (
     And,
     Atom,
     Call,
     Can,
     Derivation,
+    Design,
+    DesignScreen,
     EnumDefinition,
     Eventually,
     Exists,
@@ -26,6 +29,7 @@ from .model import (
     Handling,
     Implies,
     InSet,
+    Link,
     Machine,
     Module,
     Not,
@@ -327,12 +331,85 @@ def triple_outcomes(
 
 def compile_text(
     text: str, source: Path | None = None, require: str = DEFAULT_LEVEL
-) -> tuple[Module | None, list[Finding]]:
+) -> tuple[Module | Design | None, list[Finding]]:
     try:
-        module = parse_module(text, source)
+        parsed = parse(text, source)
+        if isinstance(parsed, Design) and source is None:
+            raise PdlSyntaxError(1, "a design file needs its path, because its links name the modules beside it")
     except PdlSyntaxError as error:
         return None, [Finding("SYNTAX", error.message, error.line, path=error.path, key="SYNTAX:", level="poc")]
-    return module, check(module, require)
+    if isinstance(parsed, Design) and source is not None:
+        return parsed, check_design(parsed, beside(source), require)
+    assert isinstance(parsed, Module)
+    return parsed, check(parsed, require)
+
+
+def settle(findings: list[Finding], require: str) -> list[Finding]:
+    occurrences: dict[str, int] = {}
+    for finding in findings:
+        finding.level = kind_level(finding.kind)
+        finding.blocking = blocks(finding.level, require)
+        key = f"{finding.kind}:{'/'.join(finding.subject)}"
+        occurrences[key] = occurrences.get(key, 0) + 1
+        finding.key = key if occurrences[key] == 1 else f"{key}#{occurrences[key]}"
+    return findings
+
+
+LINK_PHRASES = {"opens": "that opens", "shows": "shown by", "triggers": "triggered by"}
+
+
+def link_problem(link: Link, index: "Index", derived: set[str]) -> str:
+    owner, _, member = link.path.partition(".")
+    if link.kind == "opens":
+        return "" if owner in index.actors | index.permissions else "is neither an actor nor a permission"
+    if link.kind == "triggers":
+        machine = index.machines.get(owner)
+        return "" if machine is not None and member in machine.events else "is not an event of a machine"
+    if member:
+        entity = index.entities.get(owner)
+        return "" if entity is not None and member in dict(entity.fields) else "is not a field"
+    return "" if owner in index.enums or owner in derived else "is not defined"
+
+
+def check_links(screen: DesignScreen, index: "Index", derived: set[str]) -> list[Finding]:
+    findings = []
+    for link in screen.links:
+        problem = link_problem(link, index, derived)
+        if problem:
+            message = f"{link.path} {LINK_PHRASES[link.kind]} screen {screen.name} {problem}"
+            findings.append(Finding("UNDEFINED", message, link.line, subject=(screen.name, link.path)))
+    return findings + check_assumptions(screen.assumes, index, screen.line, f"screen {screen.name}", (screen.name,))
+
+
+def check_design(design: Design, plan: Plan, require: str = DEFAULT_LEVEL) -> list[Finding]:
+    """Check a design file against the other files of its plan, which the plan argument holds."""
+    findings = []
+    if design.name in {module.name for _, module in plan.modules} | {other.name for _, other in plan.designs}:
+        message = f"design {design.name} shares its name with another file of the plan"
+        findings.append(Finding("DUPLICATE", message, 1, subject=(design.name,)))
+    first: dict[str, int] = {}
+    for screen in design.screens:
+        if screen.name in first:
+            message = f"screen {screen.name} is already defined on line {first[screen.name]}"
+            findings.append(Finding("DUPLICATE", message, screen.line, subject=(screen.name,)))
+        first.setdefault(screen.name, screen.line)
+        listed: set[tuple[str, str]] = set()
+        for link in screen.links:
+            if (link.kind, link.path) in listed:
+                message = f"screen {screen.name} lists {link.path} twice"
+                findings.append(Finding("DUPLICATE", message, link.line, subject=(screen.name, link.path)))
+            listed.add((link.kind, link.path))
+    broken = [error.path.name for error in plan.errors if error.path] + [path.name for path, _ in plan.unreadable]
+    if broken:
+        message = f"the links are not checked, because {', '.join(broken)} beside this design cannot be read as a plan file"
+        findings.append(Finding("MISSING", message, 1, subject=(design.name,)))
+    else:
+        merged = union([module for _, module in plan.modules])
+        index = Index(merged)
+        derived = {derivation.name for derivation in merged.derivations}
+        for screen in design.screens:
+            findings.extend(check_links(screen, index, derived))
+    return settle(findings, require)
 
 
 def check(module: Module, require: str = DEFAULT_LEVEL) -> list[Finding]:
@@ -360,14 +437,7 @@ def check(module: Module, require: str = DEFAULT_LEVEL) -> list[Finding]:
         findings.extend(step(module, index))
     for finding in findings:
         finding.path, finding.line = module.locate(finding.line)
-        finding.level = kind_level(finding.kind)
-        finding.blocking = blocks(finding.level, require)
-    occurrences: dict[str, int] = {}
-    for finding in findings:
-        key = f"{finding.kind}:{'/'.join(finding.subject)}"
-        occurrences[key] = occurrences.get(key, 0) + 1
-        finding.key = key if occurrences[key] == 1 else f"{key}#{occurrences[key]}"
-    return findings
+    return settle(findings, require)
 
 
 def check_definitions(module: Module, index: Index) -> list[Finding]:

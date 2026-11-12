@@ -5,11 +5,14 @@ from itertools import product
 from .checks import Finding, Index, achieved, guard_enums, row_entities, rule_matches, triple_outcomes
 from .ground import expand
 from .model import (
+    Design,
+    Link,
     Machine,
     Module,
     Reference,
     Term,
 )
+from .project import Plan, union
 from .prose import (
     Names,
     attach,
@@ -79,6 +82,12 @@ LABELS = {
         "fair": "할 수 있는 동안에는 결국 일어난다고 가정한 사건",
         "assertions": "검증한 성질",
         "screens": "화면",
+        "design_opens": "여는 주체",
+        "design_shows": "표시 항목",
+        "design_triggers": "실행 이벤트",
+        "design_item": "항목",
+        "design_module": "정의한 모듈",
+        "design_note": "설명",
         "enums": "열거형",
         "entities": "엔티티",
         "name": "이름",
@@ -152,6 +161,12 @@ LABELS = {
         "fair": "Events assumed to happen while they stay possible",
         "assertions": "Verified properties",
         "screens": "Screens",
+        "design_opens": "Opened by",
+        "design_shows": "Shown items",
+        "design_triggers": "Triggered events",
+        "design_item": "Item",
+        "design_module": "Defined in",
+        "design_note": "Note",
         "enums": "Enumerations",
         "entities": "Entities",
         "name": "Name",
@@ -545,6 +560,59 @@ def render_machines(
             "",
         ]
     return lines
+
+
+def defining_module(link: Link, modules: list[Module]) -> Module | None:
+    """Find the module that defines what a link names, which for a field is the module whose slice holds it."""
+    owner, _, member = link.path.partition(".")
+    for module in modules:
+        own = any(name == owner and module.locate(line)[0] is None for _, name, line in module.definitions)
+        whole = link.kind != "shows" or not member
+        if own and (whole or any(e.name == owner and member in dict(e.fields) for e in module.entities)):
+            return module
+    return None
+
+
+def link_text(link: Link, merged: Module, names: Names, language: str) -> str:
+    owner, _, member = link.path.partition(".")
+    if link.kind == "opens":
+        return owner_text(owner, merged, names, language)
+    if language != "ko" or not member:
+        return names.show(link.path)
+    if link.kind == "shows":
+        return f"{names.show(owner)}의 {names.field(owner, member)}"
+    machine = next((machine for machine in merged.machines if machine.name == owner), None)
+    return f"{names.show(owner)}의 '{machine.event_labels.get(member) or member if machine else member}'"
+
+
+def render_design(design: Design, plan: Plan, findings: list[Finding], language: str = "ko", draft: bool = False) -> str:
+    """Render a design file, reading the names it links to from the other files of its plan."""
+    labels = LABELS[language]
+    modules = [module for _, module in plan.modules]
+    merged = union(modules)
+    names = Names(merged, language)
+    lines = [f"# {design.label if language == 'ko' and design.label else design.name}", ""]
+    if draft:
+        lines += [f"## {labels['draft']}", "", labels["draft_note"], ""]
+        lines += [f"- {finding.kind}: {finding.message}" for finding in findings if finding.blocking]
+        lines.append("")
+    for screen in design.screens:
+        shown = f"{screen.label} ({screen.name})" if language == "ko" and screen.label else screen.name
+        lines += [f"## {shown}", ""]
+        note = (screen.note + assumption_text(screen.assumes, merged, labels)).strip()
+        if note:
+            lines += [note, ""]
+        for kind in ("opens", "shows", "triggers"):
+            rows = []
+            for link in screen.links:
+                if link.kind == kind:
+                    source = defining_module(link, modules)
+                    origin = (source.label if language == "ko" and source.label else source.name) if source else ""
+                    rows.append([link_text(link, merged, names, language), origin, link.note])
+            if rows:
+                lines += [f"### {labels[f'design_{kind}']}", ""]
+                lines += table([labels["design_item"], labels["design_module"], labels["design_note"]], rows)
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def render(module: Module, findings: list[Finding], language: str = "ko", draft: bool = False) -> str:

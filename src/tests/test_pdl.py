@@ -1,4 +1,5 @@
 import contextlib
+import io
 import tempfile
 import unittest
 from collections import Counter
@@ -7,10 +8,10 @@ from unittest import mock
 
 import z3
 
-from pdl.checks import check
-from pdl.cli import check_consistency
-from pdl.project import compare
-from pdl.render import render
+from pdl.checks import check, compile_text
+from pdl.cli import check_consistency, main
+from pdl.project import beside, compare
+from pdl.render import render, render_design
 from pdl import syntax
 from pdl.format import to_text
 from pdl.model import Design, Module
@@ -1751,6 +1752,132 @@ class DesignSyntaxTest(unittest.TestCase):
         self.assertEqual(module.entities[0].field_labels, {"note": "비고"})
         with self.assertRaises(PdlSyntaxError):
             syntax.parse_module('module m\nRecord passive { note: Text }\ntext { Record note "x" }\n')
+
+
+STOCK = (
+    "module stock\npermission ViewStock\nactor Keeper grants ViewStock\nexternal Scanner\n"
+    "Item key (id) passive { id: Text }\nLevel : {Low, High}\nderive Fill of Item from Level mixed Mixed\n"
+    "Shelf passive { item: Item, level: Level }\n"
+    'unknown value count_cycle { label "재고 실사 주기" source "회의록" provisional "매주" verified yes }\n'
+    'text { module "재고" Item "품목" ViewStock "재고 조회" }\n'
+)
+ORDERS = (
+    "module orders\nactor Clerk\nItem key (id) passive { id: Text, price: Money }\n"
+    "Flow : {Draft, Sent} init Draft final {Sent}\nFlow.Tries : 0..2\n"
+    "Flow.Send @Clerk {\nFlow = Draft => Flow' = Sent\nelse reject\n}\n"
+    'text { module "주문" Item.price "가격" Flow "주문 상태" Flow.Send "발송" }\n'
+)
+COUNTER = (
+    "design counter\nscreen Board @ViewStock, Clerk, Scanner {\n"
+    "shows Item.id, Item.price, Level, Fill, Flow, Tries\ntriggers Flow.Send\nassuming count_cycle\n}\n"
+    'text { design "계산대" Board "현황판" note "한 화면에 모은다." Board.Flow.Send note "단추로 실행한다." }\n'
+)
+
+
+class DesignTest(unittest.TestCase):
+    def plan(self, folder: str, **files: str) -> Path:
+        root = Path(folder)
+        for name, text in files.items():
+            (root / f"{name}.pdl").write_text(text, encoding="utf-8")
+        return root
+
+    def findings(self, design: str, **files: str) -> list[tuple[str, str]]:
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.plan(folder, counter=design, **files)
+            _, findings = compile_text(design, root / "counter.pdl")
+            self.assertTrue(all(finding.blocking and finding.level == "poc" for finding in findings))
+            return [(finding.kind, finding.message) for finding in findings]
+
+    def test_a_screen_names_what_any_module_of_the_plan_defines(self):
+        self.assertEqual(self.findings(COUNTER, stock=STOCK, orders=ORDERS), [])
+
+    def test_a_link_to_a_name_that_no_module_defines_is_a_hole(self):
+        for statement, part in (
+            ("screen S @Ghost {}", "Ghost that opens screen S is neither an actor nor a permission"),
+            ("screen S { shows Item.weight }", "Item.weight shown by screen S is not a field"),
+            ("screen S { shows Ghost.id }", "Ghost.id shown by screen S is not a field"),
+            ("screen S { shows Item.id.length }", "Item.id.length shown by screen S is not a field"),
+            ("screen S { shows Ghost }", "Ghost shown by screen S is not defined"),
+            ("screen S { triggers Flow.Cancel }", "Flow.Cancel triggered by screen S is not an event of a machine"),
+            ("screen S { triggers Level.Send }", "Level.Send triggered by screen S is not an event of a machine"),
+            ("screen S { assuming ghost }", "assumption ghost of screen S is not declared as unknown"),
+        ):
+            found = self.findings(f"design counter\n{statement}\n", stock=STOCK, orders=ORDERS)
+            self.assertEqual(found, [("UNDEFINED", part)], statement)
+
+    def test_a_repeated_screen_link_or_file_name_is_a_hole(self):
+        design = "design counter\nscreen S { shows Level, Level\ntriggers Flow.Send }\nscreen S {}\n"
+        found = self.findings(design, stock=STOCK, orders=ORDERS)
+        self.assertEqual(
+            found,
+            [("DUPLICATE", "screen S lists Level twice"), ("DUPLICATE", "screen S is already defined on line 2")],
+        )
+        for other in (STOCK.replace("module stock", "module counter"), "design counter\n"):
+            found = self.findings("design counter\n", stock=other)
+            self.assertEqual(found, [("DUPLICATE", "design counter shares its name with another file of the plan")])
+
+    def test_a_file_beside_the_design_that_cannot_be_read_leaves_the_links_unchecked(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.plan(folder, counter=COUNTER, stock=STOCK, broken="module broken\nS : {A\n")
+            (root / "binary.pdl").write_bytes(b"\xff\xfe")
+            _, findings = compile_text(COUNTER, root / "counter.pdl")
+            message = "the links are not checked, because broken.pdl, binary.pdl beside this design cannot be read as a plan file"
+            self.assertEqual([(finding.kind, finding.message) for finding in findings], [("MISSING", message)])
+
+    def test_a_design_file_needs_its_path(self):
+        parsed, findings = compile_text(COUNTER)
+        self.assertIsNone(parsed)
+        self.assertEqual([finding.kind for finding in findings], ["SYNTAX"])
+        self.assertIn("needs its path", findings[0].message)
+
+    def test_a_design_file_changes_no_finding_of_a_module(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.plan(folder, stock=STOCK, orders=ORDERS)
+            alone = [compile_text(text, root / f"{name}.pdl")[1] for name, text in (("stock", STOCK), ("orders", ORDERS))]
+            self.plan(folder, counter=COUNTER)
+            beside_design = [compile_text(text, root / f"{name}.pdl")[1] for name, text in (("stock", STOCK), ("orders", ORDERS))]
+            self.assertEqual(alone, beside_design)
+
+    def test_the_design_document_names_each_link_and_the_module_that_defines_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.plan(folder, counter=COUNTER, stock=STOCK, orders=ORDERS)
+            design, findings = compile_text(COUNTER, root / "counter.pdl")
+            assert isinstance(design, Design)
+            korean = render_design(design, beside(root / "counter.pdl"), findings)
+            english = render_design(design, beside(root / "counter.pdl"), findings, "en")
+        self.assertTrue(korean.startswith("# 계산대\n\n## 현황판 (Board)\n\n한 화면에 모은다. (가정: 재고 실사 주기)\n"))
+        for row in (
+            "| 재고 조회 권한을 가진 계정 | 재고 | - |",
+            "| Clerk | 주문 | - |",
+            "| 품목의 가격 | 주문 | - |",
+            "| Fill | 재고 | - |",
+            "| 주문 상태의 '발송' | 주문 | 단추로 실행한다. |",
+        ):
+            self.assertIn(row, korean)
+        self.assertTrue(english.startswith("# counter\n\n## Board\n\n한 화면에 모은다. (assumption: 재고 실사 주기)\n"))
+        for row in ("| anyone holding ViewStock | stock | - |", "| Item.price | orders | - |", "| Flow.Send | orders | 단추로 실행한다. |"):
+            self.assertIn(row, english)
+        self.assertIn("### Triggered events", english)
+
+    def test_the_command_line_builds_a_design_file_with_its_plan_or_alone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.plan(folder, counter=COUNTER, stock=STOCK, orders=ORDERS)
+            output = root / "build"
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                self.assertEqual(main(["build", str(root), "--output", str(output)]), 0)
+                self.assertEqual(main(["check", str(root / "counter.pdl")]), 0)
+            self.assertIn("counter: design checked", printed.getvalue())
+            self.assertEqual(sorted(path.name for path in output.iterdir()), ["counter.md", "orders.md", "stock.md"])
+            (root / "counter.pdl").write_text("design counter\nscreen S { shows Ghost }\n", encoding="utf-8")
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                self.assertEqual(main(["build", str(root / "counter.pdl"), "--output", str(output)]), 1)
+                self.assertEqual(main(["build", str(root / "counter.pdl"), "--output", str(output), "--draft"]), 1)
+                self.assertEqual(main(["check", str(root / "counter.pdl"), "--format", "json"]), 1)
+            self.assertIn("counter: design has holes\ncounter: build failed", printed.getvalue())
+            self.assertIn("- UNDEFINED: Ghost shown by screen S is not defined", (output / "counter.draft.md").read_text(encoding="utf-8"))
+            self.assertIn('"key": "UNDEFINED:S/Ghost"', printed.getvalue())
 
 
 MEMBERSHIP = """

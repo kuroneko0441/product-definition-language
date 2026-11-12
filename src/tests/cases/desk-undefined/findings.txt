@@ -1,0 +1,8 @@
+gate.pdl:6: HOLE DUPLICATE screen GatePanel lists Visitor.name twice
+gate.pdl:10: HOLE DUPLICATE screen GatePanel is already defined on line 3
+gate.pdl:3: HOLE UNDEFINED Janitor that opens screen GatePanel is neither an actor nor a permission
+gate.pdl:4: HOLE UNDEFINED Visitor.badge shown by screen GatePanel is not a field
+gate.pdl:4: HOLE UNDEFINED Alarm shown by screen GatePanel is not defined
+gate.pdl:5: HOLE UNDEFINED Door.Slam triggered by screen GatePanel is not an event of a machine
+gate.pdl:5: HOLE UNDEFINED Bell.Ring triggered by screen GatePanel is not an event of a machine
+gate.pdl:3: HOLE UNDEFINED assumption night_shift of screen GatePanel is not declared as unknown

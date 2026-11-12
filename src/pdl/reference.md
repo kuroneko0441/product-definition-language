@@ -4,7 +4,7 @@ This reference describes the plan definition language (PDL) that this release of
 
 ## Module files
 
-A module is a file with the `.pdl` extension that starts with `module <name>`, followed by statements in any order. The statements hold only identifiers and formulas, and one `text` block holds every display text and rationale. Identifiers are written in English, and the `text` block gives the display text that the generated document uses. A `#` starts a comment.
+A module is a file with the `.pdl` extension that starts with `module <name>`, followed by statements in any order. A file that starts with `design <name>` is a design file, which the section on design files describes. The statements hold only identifiers and formulas, and one `text` block holds every display text and rationale. Identifiers are written in English, and the `text` block gives the display text that the generated document uses. A `#` starts a comment.
 
 A logic statement never carries a label or a rationale, so an edit to wording never touches a logic line.
 
@@ -296,6 +296,54 @@ The entries mean:
 - `mixed` labels the extra value of a derivation.
 
 An entry can name a definition that the module imports. An entry that names nothing in the module is a syntax error, and so is an entry that gives a name a label or a rationale that the name cannot hold or gives one attribute twice.
+
+## Layers
+
+A plan has a concept layer and a design layer. The modules are the concept layer, which holds the workflows, rules, and constraints of the business. The design files are the design layer, which holds the screens that present the concepts.
+
+A rule that still holds when a screen is replaced by another screen or by an API belongs to the concept layer. A machine named after a control is such a rule under the wrong name: `SplitToggle`, which cannot turn off while a split quantity is entered, becomes `SplitMode` in a module, and a design file records that a toggle triggers its events. A permission to view something is a business rule too, so a module declares it and a screen only names it.
+
+Only the design layer names the other layer. A module holds no design screen and imports no design file, and no design file changes a finding or the level of a module.
+
+## Design files
+
+A design file is a file with the `.pdl` extension that starts with `design <name>` and sits in the directory of the modules of its plan. It holds screens and one `text` block, and any other statement is a syntax error:
+
+```
+design edi_input
+
+screen EdiInput @EditEdiRow {
+    shows EdiRow.quantity, EdiRow.inpatient_quantity, SplitMode
+    triggers SplitMode.TurnOn, SplitMode.TurnOff, Task.Save
+    assuming toggle_scope
+}
+
+text {
+    design "EDI 입력"
+    EdiInput "EDI 입력 화면" note "표 형태로 행을 입력한다."
+    EdiInput.SplitMode.TurnOn note "표 상단의 토글로 실행한다."
+    EdiInput.EdiRow.inpatient_quantity note "구분 입력 상태에서만 칼럼을 표시한다."
+}
+```
+
+The parts mean:
+
+- `screen <Name> @<openers> { … }` declares a screen, and the `@` list names the actors or permissions that open it.
+- `shows` lists what the screen displays, which are fields written as `<Entity>.<field>`, enums, machines, counters, and derived values.
+- `triggers` lists the events that the screen causes, each written as `<Machine>.<Event>`.
+- `assuming` names the unknowns that the screen depends on. A design file declares no unknown of its own.
+- An opener, a shown item, and a triggered event are the links of a screen. A link names a definition of any module in the directory, so one screen spans several modules and several screens share one event.
+- In the `text` block, `design` labels the file, `<Screen>` takes a label and a `note`, and `<Screen>.<link>` takes a `note`, where the link is written as the screen lists it.
+
+A `note` is prose about how the screen presents a link, such as a control, a position, or a condition of display. The language gives such detail no statement of its own.
+
+The compiler checks a design file against the other files of its directory and reports these findings:
+
+- `UNDEFINED`: a link or an assumption names nothing that a module of the plan defines.
+- `DUPLICATE`: a screen is defined twice, a screen lists a link twice, or the design shares its name with another file of the plan.
+- `MISSING`: a file beside the design cannot be read as a plan file, so the links are not checked.
+
+A design file reaches no level. `pdl build` writes a document that lists the links of each screen with the module that defines each one.
 
 ## Findings
 

@@ -1,0 +1,17 @@
+design gate
+
+screen GatePanel @Guard, Janitor {
+    shows Visitor.name, Visitor.badge, Door, Alarm
+    triggers Door.Unlock, Door.Slam, Bell.Ring
+    shows Visitor.name
+    assuming night_shift
+}
+
+screen GatePanel {
+    triggers Door.Lock
+}
+
+text {
+    design "출입구"
+    GatePanel "출입구 패널"
+}

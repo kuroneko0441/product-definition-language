@@ -17,7 +17,7 @@ Append `@v0.5.1` to the URL to install a release. [CHANGELOG.md](CHANGELOG.md) l
 pdl build door.pdl                  # writes build/door.md
 pdl build door.pdl --draft          # writes a draft when the module has holes
 pdl build door.pdl --language en --output out
-pdl build plans/                    # builds every module in a directory
+pdl build plans/                    # builds every module and design file in a directory
 pdl build plans/ --require poc      # builds every module that has no contradiction
 pdl check plans/ --format json      # prints the findings as JSON and writes nothing
 pdl consistency plans/              # compares the modules of one plan
@@ -26,6 +26,7 @@ pdl --version
 ```
 
 `build` and `check` exit with a nonzero status when a module has a hole or cannot be read.
+A design file lists the screens of a plan and links each one to what the modules in its directory define.
 A module reaches one of the levels `poc`, `logical`, `usable`, and `confirmed`, and `--require` sets the level that a module must reach, which is `usable` unless given.
 In JSON output, each finding has a `key` that stays the same when its wording or line changes, the `subject` names it concerns, the `level` it bounds, and a `witness` with the counterexample values and event path when it has one.
 The generated sentences are Korean unless `--language en` is given.

@@ -1,12 +1,69 @@
 """Cross-module consistency check for the modules of one plan."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .model import Module
-from .syntax import UNKNOWN_FLAGS
+from .model import Design, EntityDefinition, Module
+from .syntax import UNKNOWN_FLAGS, PdlSyntaxError, parse
 
 UNKNOWN_COMPARED = ("provisional", "verified", "open")
+
+
+@dataclass
+class Plan:
+    modules: list[tuple[Path, Module]] = field(default_factory=list)
+    designs: list[tuple[Path, Design]] = field(default_factory=list)
+    errors: list[PdlSyntaxError] = field(default_factory=list)
+    unreadable: list[tuple[Path, Exception]] = field(default_factory=list)
+
+
+def load(files: list[Path]) -> Plan:
+    plan = Plan()
+    for path in files:
+        try:
+            parsed = parse(path.read_text(encoding="utf-8"), path)
+        except PdlSyntaxError as error:
+            error.path = error.path or path
+            plan.errors.append(error)
+        except (OSError, UnicodeDecodeError) as error:
+            plan.unreadable.append((path, error))
+        else:
+            if isinstance(parsed, Design):
+                plan.designs.append((path, parsed))
+            else:
+                plan.modules.append((path, parsed))
+    return plan
+
+
+def beside(source: Path) -> Plan:
+    """Load the other files of the plan that the given file belongs to."""
+    return load([path for path in sorted(source.parent.glob("*.pdl")) if path.resolve() != source.resolve()])
+
+
+def union(modules: list[Module]) -> Module:
+    """Merge the definitions that a design file can name, joining the slices of each entity."""
+    merged = Module(name="")
+    slices: dict[str, EntityDefinition] = {}
+    for module in modules:
+        merged.terms += module.terms
+        merged.enums += module.enums
+        merged.constants += module.constants
+        merged.declarations += module.declarations
+        merged.derivations += module.derivations
+        merged.machines += module.machines
+        merged.unknowns += module.unknowns
+        for entity in module.entities:
+            whole = slices.get(entity.name)
+            if whole is None:
+                whole = replace(entity, fields=list(entity.fields), field_labels=dict(entity.field_labels))
+                slices[entity.name] = whole
+                merged.entities.append(whole)
+                continue
+            whole.fields += [item for item in entity.fields if item[0] not in dict(whole.fields)]
+            whole.field_labels = {**entity.field_labels, **whole.field_labels}
+            whole.label = whole.label or entity.label
+    return merged
+
 
 @dataclass
 class Entry:

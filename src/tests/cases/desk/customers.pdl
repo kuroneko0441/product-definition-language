@@ -1,0 +1,42 @@
+module customers
+
+permission ViewCustomer, EditCustomer
+actor Manager grants ViewCustomer, EditCustomer
+
+Grade : {Regular, Gold}
+
+Customer key (id) passive {
+    id: Text
+    name: Text
+    grade: Grade
+}
+
+Account : {Active, Suspended} init Active cyclic
+
+Account.Suspend @EditCustomer {
+    Account = Active => Account' = Suspended
+    else reject
+}
+Account.Restore @EditCustomer {
+    Account = Suspended => Account' = Active
+    else reject
+}
+
+text {
+    module "고객 관리"
+    ViewCustomer "고객 조회"
+    EditCustomer "고객 수정"
+    Manager "관리자"
+    Grade "고객 등급"
+    Grade.Regular "일반"
+    Grade.Gold "우수"
+    Customer "고객"
+    Customer.id "식별자"
+    Customer.name "이름"
+    Customer.grade "등급"
+    Account "계정 상태"
+    Account.Active "이용 중"
+    Account.Suspended "정지"
+    Account.Suspend "정지"
+    Account.Restore "정지 해제"
+}
