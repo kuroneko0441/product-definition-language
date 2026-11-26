@@ -19,6 +19,7 @@ from .model import (
     Module,
     Not,
     Or,
+    Parameter,
     Reference,
     Term,
     Transition,
@@ -58,6 +59,12 @@ def term_source(term: Term) -> str:
     if isinstance(term, Reference):
         return f"{term.entity}.{term.attribute}"
     return f"{term.function}({term_source(term.argument)})"
+
+
+def given(arguments: list[list[str]], position: int) -> str:
+    """Returns the values that a run gives the event at the position, written after its name."""
+    values = arguments[position] if position < len(arguments) else []
+    return f"({', '.join(values)})" if values else ""
 
 
 def assuming(names: list[str]) -> str:
@@ -106,13 +113,21 @@ class Writer:
         parts += [formula_source(condition, PRECEDENCE[And] + 1) for condition in conditions]
         return " & ".join(parts)
 
-    def block(self, machine: Machine | None, key: str, transitions: list[Transition], handlings: list[Handling]) -> list[str]:
+    def block(
+        self,
+        machine: Machine | None,
+        key: str,
+        transitions: list[Transition],
+        handlings: list[Handling],
+        parameters: list[Parameter],
+    ) -> list[str]:
         """Returns the clauses of an event, which belongs to the given machine or to none."""
         accepting = [*transitions, *(item for item in handlings if item.kind == "accept")]
         shared = accepting[0].actors if accepting else []
         if any(item.actors != shared for item in accepting):
             shared = []
-        header = ("" if machine else "event ") + key + (f" @{', '.join(shared)}" if shared else "")
+        listed = f"({', '.join(f'{parameter.name} in {parameter.type}' for parameter in parameters)})" if parameters else ""
+        header = ("" if machine else "event ") + key + listed + (f" @{', '.join(shared)}" if shared else "")
         lines = [header + " {"]
         for number, item in enumerate([*transitions, *handlings], start=1):
             tag = ""
@@ -165,7 +180,7 @@ class Writer:
             self.text(f"{machine.name}.{event}", machine.event_labels.get(event, ""), why=machine.event_notes.get(event, ""))
             transitions = [item for item in machine.transitions if item.event == event]
             handlings = [item for item in machine.handlings if item.event == event]
-            lines += self.block(machine, f"{machine.name}.{event}", transitions, handlings)
+            lines += self.block(machine, f"{machine.name}.{event}", transitions, handlings, machine.parameters.get(event, []))
         self.section(lines)
 
     def write(self, imports: bool) -> str:
@@ -253,7 +268,7 @@ class Writer:
         lines = []
         for request in module.requests:
             self.text(request.name, request.label, why=request.why)
-            lines += self.block(None, request.name, request.transitions, request.handlings)
+            lines += self.block(None, request.name, request.transitions, request.handlings, request.parameters)
         self.section(lines)
         lines = [f"fair {machine}.{event}{assuming(assumes)}" for _, machine, event, assumes in module.fair]
         for assertion in module.assertions:
@@ -265,12 +280,14 @@ class Writer:
                 [f"{scenario.machine} = {scenario.start}"]
                 + [formula_source(condition, PRECEDENCE[And] + 1) for condition in scenario.given]
             )
-            lines.append(
-                f"run {scenario.name}: {start} -> {', '.join(scenario.events)} -> {scenario.machine} = {scenario.expect}"
-            )
+            events = ", ".join(event + given(scenario.arguments, position) for position, event in enumerate(scenario.events))
+            lines.append(f"run {scenario.name}: {start} -> {events} -> {scenario.machine} = {scenario.expect}")
         for scenario in module.joint_scenarios:
             start = " & ".join(f"{name} = {state}" for name, state in scenario.start.items())
-            events = ", ".join(f"{name}.{event}" if name else event for name, event in scenario.events)
+            events = ", ".join(
+                (f"{name}.{event}" if name else event) + given(scenario.arguments, position)
+                for position, (name, event) in enumerate(scenario.events)
+            )
             expect = " & ".join(f"{name} = {state}" for name, state in scenario.expect.items())
             lines.append(f"run {scenario.name}: {start} -> {events} -> {expect}")
         self.section(lines)

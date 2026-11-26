@@ -8,7 +8,7 @@ from itertools import product
 from pathlib import Path
 from typing import assert_never
 
-from .ground import expand, quantifiers, terms
+from .ground import chosen_variable, expand, quantifiers, terms
 from .kernel import Action, Assign, Increase, Update
 from .solver import Block, TransitionSystem, Undecided, conflicting_laws, find_world
 from .project import Plan, beside, referenced_unknowns, statement_assumptions, union, unverified
@@ -35,6 +35,7 @@ from .model import (
     Module,
     Not,
     Or,
+    Parameter,
     Premise,
     Reference,
     Request,
@@ -428,7 +429,8 @@ def formula_names(formulas: list[Formula]) -> set[str]:
 def clause_names(owner: Machine | Request) -> set[str]:
     conditions = [condition for item in (*owner.transitions, *owner.handlings) for condition in item.conditions]
     conditions += [change.condition for item in owner.transitions for change in item.changes if change.condition is not None]
-    return formula_names(conditions)
+    events = owner.parameters.values() if isinstance(owner, Machine) else [owner.parameters]
+    return formula_names(conditions) - {parameter.name for parameters in events for parameter in parameters}
 
 
 def machine_names(machine: Machine) -> set[str]:
@@ -1260,7 +1262,7 @@ def check_requests(module: Module, index: Index) -> list[Finding]:
             # The copies that expansion splits one clause into repeat the findings of its first copy.
             if not transition.variant:
                 findings.extend(check_clause(transition, name, (name,), index, unlimited))
-        for handling in request.handlings:
+        for handling in (handling for handling in request.handlings if not handling.variant):
             findings.extend(check_assumptions(handling.assumes, index, handling.line, name, (name,)))
             if handling.kind == "accept":
                 findings.extend(check_owners(handling.actors, name, handling.line, (name,), index))
@@ -1368,6 +1370,7 @@ def check_machine(machine: Machine, index: Index, entered: set[tuple[str, str]] 
     guarded_handlings: dict[tuple[str, str], list[Handling]] = {}
     for handling in machine.handlings:
         owner = (name, handling.state, handling.event)
+        noted = len(findings)
         for kind, value, known in (("state", handling.state, states), ("event", handling.event, events)):
             if value != "*" and value not in known:
                 findings.append(
@@ -1378,6 +1381,8 @@ def check_machine(machine: Machine, index: Index, entered: set[tuple[str, str]] 
             findings.extend(check_owners(handling.actors, f"else accept on {handling.event}", handling.line, owner, index))
         for condition in handling.conditions:
             findings.extend(check_condition(condition, index, handling.line, owner))
+        if handling.variant:
+            del findings[noted:]
         pairs = (
             [(state, handling.event) for state in machine.states]
             if handling.state == "*"
@@ -1897,8 +1902,10 @@ def check_fairness(module: Module, index: Index) -> list[Finding]:
         for action in system.actions:
             if action.machine.split(".")[-1] != machine or action.origin.event != event:
                 continue
-            if action.free:
-                message = f"fair {machine}.{event} reads {', '.join(action.free)}, which changes freely, so nothing makes the event happen"
+            # The copies of an event for each value of a parameter share one label, so fairness asks for the event with some value.
+            free = [name for name in action.free if name not in module.choices]
+            if free:
+                message = f"fair {machine}.{event} reads {', '.join(free)}, which changes freely, so nothing makes the event happen"
                 findings.append(Finding("UNDEFINED", message, line, subject=(machine, event)))
                 break
             system.fair.add(action.label)
@@ -2119,6 +2126,30 @@ def scenario_step(
     return ("passed" if passed else "refused"), None
 
 
+def counted(number: int) -> str:
+    return "no argument" if number == 0 else "1 argument" if number == 1 else f"{number} arguments"
+
+
+def run_arguments(
+    title: str, owner: str, event: str, parameters: list[Parameter], arguments: list[str], index: Index
+) -> tuple[list[str], dict[str, str]]:
+    """Returns the problems of the values that a run gives an event and the values of the variables that hold them."""
+    if len(arguments) != len(parameters):
+        return [f"{title} takes {counted(len(parameters))} but is given {len(arguments)}"], {}
+    problems = []
+    chosen = {}
+    for parameter, value in zip(parameters, arguments):
+        variable = chosen_variable(owner, event, parameter.name)
+        # A parameter without values already has a finding of its own range.
+        definition = index.enums.get(variable)
+        if definition is None:
+            continue
+        if value not in definition.values:
+            problems.append(f"{value} is not a value of parameter {parameter.name} of {title}")
+        chosen[variable] = value
+    return problems, chosen
+
+
 def apply_effects(transition: Transition, counters: dict[str, int]) -> None:
     for counter, operator, amount in transition.effects:
         if counter in counters:
@@ -2144,9 +2175,18 @@ def check_joint_scenarios(module: Module, index: Index) -> list[Finding]:
         for machine_name, state in (*scenario.start.items(), *scenario.expect.items()):
             if state not in index.machines[machine_name].states:
                 problems.append(f"{state} is not a state of {machine_name}")
-        for machine_name, event in scenario.events:
+        choices: list[dict[str, str]] = []
+        for position, (machine_name, event) in enumerate(scenario.events):
             if machine_name and event not in index.machines[machine_name].events:
                 problems.append(f"{event} is not an event of {machine_name}")
+                continue
+            owner = index.machines[machine_name] if machine_name else index.requests[event]
+            parameters = owner.parameters.get(event, []) if isinstance(owner, Machine) else owner.parameters
+            title = f"{machine_name}.{event}" if machine_name else event
+            given = scenario.arguments[position] if position < len(scenario.arguments) else []
+            found, chosen = run_arguments(title, machine_name.rpartition(".")[2], event, parameters, given, index)
+            problems += found
+            choices.append(chosen)
         missing = [name for name in index.machines if name in names and name not in scenario.start]
         problems += [f"{name} has no start state" for name in missing]
         if problems:
@@ -2158,13 +2198,13 @@ def check_joint_scenarios(module: Module, index: Index) -> list[Finding]:
         counters = {counter: 0 for name in states for counter in index.machines[name].counters}
         fields = dict(index.starts)
         failed = False
-        for machine_name, event in scenario.events:
+        for (machine_name, event), chosen in zip(scenario.events, choices):
             if machine_name:
                 machine = index.machines[machine_name]
             else:
                 request = index.requests[event]
                 machine = Machine(request.line, event, transitions=request.transitions, handlings=request.handlings)
-            world = {**fields, **states, **{counter: str(value) for counter, value in counters.items()}}
+            world = {**fields, **states, **{counter: str(value) for counter, value in counters.items()}, **chosen}
             outcome, transition = scenario_step(machine, states.get(machine_name, ""), event, world, index)
             if transition is not None:
                 for name, value in transition.updates:
@@ -2212,6 +2252,12 @@ def check_scenarios(module: Module, index: Index) -> list[Finding]:
             continue
         undefined = [f"{state} is not a state of {machine.name}" for state in (scenario.start, scenario.expect) if state not in machine.states]
         undefined += [f"{event} is not an event of {machine.name}" for event in scenario.events if event not in machine.events]
+        choices: list[dict[str, str]] = []
+        for position, event in enumerate(scenario.events):
+            given = scenario.arguments[position] if position < len(scenario.arguments) else []
+            found, chosen = run_arguments(event, machine.name.rpartition(".")[2], event, machine.parameters.get(event, []), given, index)
+            undefined += found
+            choices.append(chosen)
         if undefined:
             findings.append(
                 Finding("UNDEFINED", f"scenario {scenario.name}: {'; '.join(undefined)}", scenario.line, subject=(scenario.name,))
@@ -2255,7 +2301,7 @@ def check_scenarios(module: Module, index: Index) -> list[Finding]:
                 )
             )
         for given in givens:
-            failure = replay(machine, scenario, given, index)
+            failure = replay(machine, scenario, given, index, choices)
             if failure:
                 where = f" when {describe(given)}" if len(givens) > 1 else ""
                 findings.append(
@@ -2271,12 +2317,12 @@ def check_scenarios(module: Module, index: Index) -> list[Finding]:
     return findings
 
 
-def replay(machine: Machine, scenario: Scenario, given: dict[str, str], index: Index) -> str:
+def replay(machine: Machine, scenario: Scenario, given: dict[str, str], index: Index, choices: list[dict[str, str]]) -> str:
     counters = {counter: 0 for counter in machine.counters}
     fields = {**index.starts, **given}
     state = scenario.start
-    for event in scenario.events:
-        world = {**fields, **{counter: str(value) for counter, value in counters.items()}}
+    for event, chosen in zip(scenario.events, choices):
+        world = {**fields, **{counter: str(value) for counter, value in counters.items()}, **chosen}
         outcome, transition = scenario_step(machine, state, event, world, index)
         if transition is not None:
             state = transition.target

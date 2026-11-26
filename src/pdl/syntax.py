@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple, TypeVar
 
-from .ground import THIS, terms
+from .ground import THIS, quantifiers, terms
 from .model import (
     TIME_ACTOR,
     And,
@@ -38,6 +38,7 @@ from .model import (
     Module,
     Not,
     Or,
+    Parameter,
     Predicate,
     Premise,
     Reference,
@@ -114,6 +115,11 @@ class Block:
     event: str
     actors: list[str]
     clauses: list[Clause]
+    parameters: list[Parameter] = field(default_factory=list)
+
+    @property
+    def title(self) -> str:
+        return f"{self.machine}.{self.event}" if self.machine else self.event
 
 
 @dataclass
@@ -123,6 +129,7 @@ class Run:
     start: list[Formula]
     events: list[tuple[str, str]]
     expect: list[Formula]
+    arguments: list[list[str]] = field(default_factory=list)
 
 
 @dataclass
@@ -535,24 +542,43 @@ class Parser:
             machine.counter_bounds[name] = maximum
         module.definitions.append(("counter", name, line))
 
+    def event_parameters(self, line: int, title: str) -> list[Parameter]:
+        if not self.accept("("):
+            return []
+        parameters: list[Parameter] = []
+        while True:
+            name = self.word()
+            if name == THIS:
+                raise PdlSyntaxError(line, f"parameter {name} of {title} takes the name that names the instance of a clause")
+            if any(parameter.name == name for parameter in parameters):
+                raise PdlSyntaxError(line, f"parameter {name} of {title} is declared twice")
+            self.expect("in")
+            parameters.append(Parameter(line, name, self.word() + ("?" if self.accept("?") else "")))
+            if not self.accept(","):
+                break
+        self.expect(")")
+        return parameters
+
     def block(self, line: int, machine: str, event: str) -> None:
+        parameters = self.event_parameters(line, f"{machine}.{event}")
         actors = self.comma_words() if self.accept("@") else []
         self.expect("{")
         clauses = []
         while not self.accept("}"):
             clauses.append(self.clause(machine))
-        self.blocks.append(Block(line, machine, event, actors, clauses))
+        self.blocks.append(Block(line, machine, event, actors, clauses, parameters))
 
     def request(self, module: Module) -> None:
         line = self.expect("event").line
         name = self.word()
+        parameters = self.event_parameters(line, name)
         actors = self.comma_words() if self.accept("@") else []
         self.expect("{")
         clauses = []
         while not self.accept("}"):
             clauses.append(self.clause(""))
-        self.requests.append(Block(line, "", name, actors, clauses))
-        module.requests.append(Request(line, name))
+        self.requests.append(Block(line, "", name, actors, clauses, parameters))
+        module.requests.append(Request(line, name, parameters=parameters))
         module.definitions.append(("event", name, line))
 
     def clause(self, machine: str) -> Clause:
@@ -848,13 +874,15 @@ class Parser:
         start = conjuncts(self.conjunction())
         self.expect("->")
         events: list[tuple[str, str]] = []
+        arguments: list[list[str]] = []
         while not self.at("->"):
             first = self.word()
             events.append((first, self.word()) if self.accept(".") else ("", first))
+            arguments.append(self.parenthesized_words() if self.at("(") else [])
             if not self.accept(","):
                 break
         self.expect("->")
-        self.runs.append(Run(line, name, start, events, conjuncts(self.conjunction())))
+        self.runs.append(Run(line, name, start, events, conjuncts(self.conjunction()), arguments))
 
     def unknown(self, module: Module) -> None:
         line = self.expect("unknown").line
@@ -934,6 +962,10 @@ class Parser:
                 continue
             if block.event not in machine.events:
                 machine.events.append(block.event)
+            if machine.parameters.get(block.event, block.parameters) != block.parameters:
+                raise PdlSyntaxError(block.line, f"event {block.title} is declared again with other parameters")
+            if block.parameters:
+                machine.parameters[block.event] = block.parameters
             for clause in block.clauses:
                 self.place(machine, block, clause)
             default = self.defaults.get(machine.name)
@@ -972,10 +1004,30 @@ class Parser:
         for key, items in self.tags.items():
             if len(key) == 1 and key[0] in defined:
                 raise PdlSyntaxError(items[0].line, f"rule tag {key[0]} repeats the name of a definition")
+        # A parameter stands for a value wherever a clause of its event names it, so it cannot share a name that the clause could mean.
+        values = {value for enum in module.enums for value in enum.values}
+        values |= {state for machine in module.machines for state in machine.states}
+        for block in (*self.blocks, *self.requests):
+            for parameter in block.parameters:
+                if parameter.name in defined:
+                    raise PdlSyntaxError(block.line, f"parameter {parameter.name} of {block.title} repeats the name of a definition")
+                if parameter.name in values:
+                    message = f"parameter {parameter.name} of {block.title} repeats a value of an enum or a state of a machine"
+                    raise PdlSyntaxError(block.line, message)
         for entry in self.texts:
             self.place_text(module, machines, entry)
 
+    def refuse_rebinding(self, block: Block, clause: Clause) -> None:
+        formulas = [*clause.guard, *(change.condition for change in clause.changes if change.condition is not None)]
+        bound = {found.variable for formula in formulas for found in quantifiers(formula)}
+        bound |= {change.variable for change in clause.changes}
+        for parameter in block.parameters:
+            if parameter.name in bound:
+                message = f"parameter {parameter.name} of {block.title} is bound again by a quantifier of the event"
+                raise PdlSyntaxError(clause.line, message)
+
     def place(self, machine: Machine, block: Block, clause: Clause) -> None:
+        self.refuse_rebinding(block, clause)
         sources: list[str] | None = None
         conditions = []
         for condition in clause.guard:
@@ -1002,6 +1054,8 @@ class Parser:
                 target = value
             else:
                 updates.append((path, value))
+        if any(parameter.name == target for parameter in block.parameters):
+            raise PdlSyntaxError(clause.line, f"a clause sets {machine.name} to a state, not to parameter {target}")
         for state in machine.states if sources is None else sources:
             transition = Transition(
                 clause.line, state, target or state, block.event, actors, "", clause.assumes, conditions, clause.effects
@@ -1013,6 +1067,7 @@ class Parser:
             placed.append(transition)
 
     def place_request(self, request: Request, block: Block, clause: Clause) -> None:
+        self.refuse_rebinding(block, clause)
         formulas = [*clause.guard, *(change.condition for change in clause.changes if change.condition is not None)]
         paths = [term for formula in formulas for term in terms(formula)] + [path for path, _ in clause.updates]
         if any(path.split(".")[0] == THIS for path in paths):
@@ -1053,7 +1108,7 @@ class Parser:
                     message = f"run {run.name} writes {event} without a machine, which only an event without a machine allows"
                     raise PdlSyntaxError(run.line, message)
             module.joint_scenarios.append(
-                JointScenario(run.line, run.name, states(run.start), run.events, states(run.expect))
+                JointScenario(run.line, run.name, states(run.start), run.events, states(run.expect), run.arguments)
             )
             return
         start = states(run.start[:1])
@@ -1063,7 +1118,7 @@ class Parser:
             raise PdlSyntaxError(run.line, f"run {run.name} expects one state of {machine}")
         events = [event for _, event in run.events]
         module.scenarios.append(
-            Scenario(run.line, run.name, machine, start[machine], events, expect[machine], run.start[1:])
+            Scenario(run.line, run.name, machine, start[machine], events, expect[machine], run.start[1:], run.arguments)
         )
 
     def holds(self, owner: object, member: str) -> bool:

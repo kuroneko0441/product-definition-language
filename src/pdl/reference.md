@@ -135,6 +135,31 @@ Baseline.Clear @Operator {
 inv one_baseline: all a in Run: all b in Run: a.Baseline = Yes & b.Baseline = Yes => a = b
 ```
 
+An event takes parameters, which are values that its actor chooses. The worker records one of three causes or none on a photo:
+
+```
+Cause : {Blur, Glare, Crop}
+OcrReportPhoto key (id) passive {
+    id: Text
+    cause: Cause? var init none
+}
+scope OcrReportPhoto 1
+Report of OcrReportPhoto : {Open, Closed} init Open final {Closed}
+Report.RecordCause(c in Cause?) @EditGroundTruth {
+    Report = Open => this.cause' = c
+    else reject
+}
+```
+
+The parameters follow these rules:
+
+- `<Machine>.<Event>(<p> in <Set>, <q> in <Set>) @<actors> { … }` declares the parameters of an event. A parameter ranges over an enum or over the instances of a scoped entity, and `?` after an enum adds the value `none`. Any other range is `UNDEFINED`.
+- A parameter holds only inside its event. A name that repeats in the list, the name `this`, a name of a definition of the module, a value of an enum, a state of a machine, and a name that a quantifier of the event binds again are syntax errors.
+- A guard reads a parameter as a value, as in `c = Blur`, `c in {Blur, Glare}`, `c != none`, and `this.cause = c`. A path through a parameter that names an instance, such as `p.cause` or `p.Report`, reads that instance.
+- A change sets a `var` field to a parameter, as in `this.cause' = c`, `<Instance>.<field>' = c`, and `all x in <Entity>: x.<field>' = c`. Every value of the parameter is a value of the field, so both hold the same enum and the parameter takes `?` only when the field does, and a value that does not fit is `UNDEFINED`. A change through a parameter that names an instance, such as `p.cause' = c` or `p.Report' = Closed`, sets that instance. A clause cannot set a machine to a parameter.
+- An event with parameters stands for one event for each combination of their values. The checker copies each clause once for each combination of the parameters that the clause reads, drops a copy whose guard cannot hold, and counts the copies as one clause.
+- The clauses cover every case and agree for each combination of values, and `else` covers the remaining cases for every value. A finding about coverage names the values, such as `Report.RecordCause.c=none`.
+
 ## Instances and paths
 
 A machine of an entity runs once for each instance, and a formula reads the fields of an instance through a path:
@@ -154,7 +179,7 @@ The parts mean:
 - A field marked `fixed` keeps its value for the whole run.
 - A field marked `var init <Value>` starts at the given value and changes only when a clause sets it. The initial value is required, as it is for a machine.
 - A field with neither mark changes between transitions like an enum variable.
-- A clause sets a `var` field to a literal value. It cannot copy another field, and it cannot set a field that it reaches through a reference.
+- A clause sets a `var` field to a literal value or to a parameter of the event. It cannot copy another field, and it cannot set a field that it reaches through a reference.
 - A path such as `o.dealer.grade` reads a field through a reference, and a comparison through a `none` reference is false.
 - `o.<Machine>` and `o.<Counter>` read the state and the counters of the copy that belongs to the instance `o`.
 - `this` names the instance of the copy inside its clauses, the entity of a `permit` or `forbid` rule inside its condition, and the first instance in a run of the machine.
@@ -192,6 +217,7 @@ event ReopenFiltered @ReopenTask {
 The parts mean:
 
 - `event <Name> @<actors> { … }` declares the event. Its name shares the names of the module, and the `@` list takes actors, permissions, and `time`, as it does for an event of a machine.
+- `event <Name>(<p> in <Set>) @<actors> { … }` declares an event with parameters, which follow the rules of the parameters of an event of a machine.
 - A clause is `<guard> => <outcome>` or `else <outcome>`, and it takes `@<actors>`, `assuming`, and `as <tag>` as a clause of a machine does.
 - The outcome is `reject`, `ignore`, `accept`, or a list of changes joined with `&`. `accept` means that the event succeeds and changes nothing, so it needs an actor, while `reject` and `ignore` name none.
 - A change is `<Machine>' = <State>` for a machine that belongs to no entity, `<Instance>.<Machine>' = <State>` or `<Instance>.<field>' = <Value>` for a named instance, or a change for every instance that starts with `all`, and it follows the rules of a change in a clause of a machine.
@@ -262,7 +288,7 @@ The statements mean:
 - `prop` states a property that the checker verifies and never assumes. `always` requires the formula in every reachable state, and `reachable` requires it in at least one.
 - `can <formula>` inside a `prop` holds in a state from which some sequence of transitions leads to a state that satisfies the formula.
 - `eventually <formula>` inside a `prop` holds in a state from which every fair run reaches a state that satisfies the formula. A `prop` that starts with `eventually` requires it in every initial state.
-- `fair <Machine>.<Event>` assumes that the event happens when it stays possible without end. An event without a machine takes no `fair` statement.
+- `fair <Machine>.<Event>` assumes that the event happens when it stays possible without end, and for an event with parameters it assumes that the event happens with some value. An event without a machine takes no `fair` statement.
 - `law` compares two terms with `=`, `<`, `>`, `<=`, or `>=`. The checker verifies that both sides have the same time unit and that the laws can hold together.
 - The functions `next` and `before` shift a time value, and `month_of` converts a `Day` to a `Month`.
 - `assuming <unknowns>` at the end of an `assume`, `inv`, `prop`, `fair`, or `law` statement names the unknowns that it depends on, as it does for a clause, a rule, a constant, a computed value, and a screen.
@@ -305,6 +331,7 @@ The forms mean:
 - A run of several machines writes each event as `<Machine>.<Event>` and names a state for each machine at the start.
 - A run of several machines writes an event without a machine by its name alone, and a run that lists only events without a machine is a run of several machines too.
 - A run applies the clause of an event that holds, or its `else` clause when no other clause holds. A `reject` or an event with no clause that holds fails the run, and `ignore` and `accept` change nothing.
+- An event with parameters takes one value for each parameter in parentheses, as in `RecordCause(Blur)`, `Report.RecordCause(none)`, or `Mark(Glare)`, and the run applies the copy for those values. A missing value, an extra value, or a value outside the range of a parameter is `UNDEFINED`.
 
 A guard that reads a constant is false in a run that gives the constant no value, and so is the condition of a change that reads a value that the run does not give, so the run refuses the event. A run of several machines cannot name the copy of one instance.
 
@@ -433,7 +460,7 @@ A design file reaches no level. `pdl build` writes a document that lists the lin
 A finding is one hole or one note that the compiler reports about a module, with a kind, a source file and line, and a message. A blocking finding fails the build. The blocking kinds at the default required level are:
 
 - `SYNTAX`: the module or a file it imports does not follow this reference.
-- `UNDEFINED`: a name is used but not defined, a clause sets a field without the `var` mark, a counter of another machine, or an imported machine, a value is outside the set of a field, or a `fair` statement names an event whose guard reads a free value.
+- `UNDEFINED`: a name is used but not defined, a clause sets a field without the `var` mark, a counter of another machine, or an imported machine, a value is outside the set of a field, a parameter ranges over a set that is not an enum or a scoped entity, or a `fair` statement names an event whose guard reads a free value.
 - `DUPLICATE`: a name or enum value is defined twice.
 - `CONTRADICTION`: two rules or two clauses give different outcomes for the same case, two changes of one clause set one variable to different values, the assumptions exclude every case, or two laws cannot hold together.
 - `UNCOVERED`: a combination of actor, action, entity, and condition world, a state, event, and guard world, or an event without a machine and a guard world, has no rule.
@@ -474,7 +501,7 @@ Each kind except `UNREFERENCED`, `LABEL_DIFFERS`, `REDECLARED`, `DEPRECATED`, an
 
 ## Modules of one plan
 
-A plan splits into modules that the compiler builds one at a time, and `pdl consistency` compares them. Entities of the same name may list different fields, because a module lists only the slice of an entity that it uses, and a term is a stub that another module may model. Two modules conflict when they define one name as different kinds of thing, give an enum different values or stored texts, give a field different types, declare different keys, fix a shared field in one module only, give a constant different ranges, give one actor different permissions, describe one machine differently, each declare an event without a machine of the same name in their own file, which a plan defines once, or give one unknown a different policy, provisional decision, `verified` flag, or `open` flag, where an omitted flag means `no`. Whether an entity is passive and which actors and entities an action names may differ, because each module covers the permission rules of its own slice. The source of an unknown may differ, because one question can come from several places.
+A plan splits into modules that the compiler builds one at a time, and `pdl consistency` compares them. Entities of the same name may list different fields, because a module lists only the slice of an entity that it uses, and a term is a stub that another module may model. Two modules conflict when they define one name as different kinds of thing, give an enum different values or stored texts, give a field different types, declare different keys, fix a shared field in one module only, give a constant different ranges, give one actor different permissions, describe one machine differently, including the parameters of its events, each declare an event without a machine of the same name in their own file, which a plan defines once, or give one unknown a different policy, provisional decision, `verified` flag, or `open` flag, where an omitted flag means `no`. Whether an entity is passive and which actors and entities an action names may differ, because each module covers the permission rules of its own slice. The source of an unknown may differ, because one question can come from several places.
 
 `pdl consistency` also reads the design files of the plan. A screen that two design files define, or that shares its name with a definition of a module, is a conflict.
 

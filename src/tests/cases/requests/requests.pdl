@@ -6,10 +6,12 @@ actor Reviewer grants ReviewPose, ReopenTask
 
 Vertex : {Valid, Invalid}
 Flag : {No, Yes}
+Reason : {Blurry, Occluded}
 
 Task key (id) passive {
     id: Text
     picked: Flag
+    reason: Reason? var init none
 }
 scope Task 2
 
@@ -34,6 +36,9 @@ event ReopenPicked @ReopenTask {
         => all t in Task: t.picked = Yes => t.Flow' = Waiting
     else reject as busy
 }
+event NoteReason(r in Reason?) @ReviewPose {
+    => all t in Task: t.picked = Yes => t.reason' = r
+}
 
 inv held_while_running: all t in Task: t.Lock = Held => t.Flow = Running
 
@@ -56,5 +61,10 @@ text {
     BorderSnap.bad_vertex why "꼭짓점이 잘못되면 경계를 붙이지 않는다."
     ReopenPicked "선택 작업 재개" why "고른 작업을 한꺼번에 대기로 되돌린다."
     ReopenPicked.busy why "진행 중인 작업이 하나라도 섞이면 아무것도 바꾸지 않는다."
+    Reason "보류 사유"
+    Reason.Blurry "흐림"
+    Reason.Occluded "가림"
+    Task.reason "보류 사유"
+    NoteReason "사유 기록" why "검수자가 고른 사유를 선택한 작업마다 남기고, 사유 없음을 고르면 남긴 사유를 지운다."
     held_while_running why "잠긴 작업은 항상 진행 중이다."
 }

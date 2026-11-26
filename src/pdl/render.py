@@ -22,6 +22,7 @@ from .model import (
     Link,
     Machine,
     Module,
+    Parameter,
     Reference,
     Request,
     Term,
@@ -154,6 +155,9 @@ LABELS = {
         "permissions": "권한",
         "required_by": "필요한 곳",
         "granted_by": "부여하는 주체",
+        "input": "입력",
+        "with_none": "없음 포함",
+        "chosen": "고른",
     },
     "en": {
         "unverified": "Assumptions that need confirmation",
@@ -242,6 +246,9 @@ LABELS = {
         "permissions": "Permissions",
         "required_by": "Required by",
         "granted_by": "Granted by",
+        "input": "Input of",
+        "with_none": "or none",
+        "chosen": "the chosen",
     },
 }
 
@@ -490,10 +497,18 @@ def render_machines(
         shown = ", ".join(owner_text(a, module, names, language) for a in actors) or "-"
         return f" (주체: {shown})" if language == "ko" else f" (actor: {shown})"
 
-    def update_text(machine: Machine, path: str, value: str) -> str:
+    def inputs_text(event: str, parameters: list[Parameter]) -> str:
+        space = "" if language == "ko" else " "
+        shown = ", ".join(
+            names.show(parameter.type.removesuffix("?")) + (f"{space}({labels['with_none']})" if parameter.type.endswith("?") else "")
+            for parameter in parameters
+        )
+        return f"- {labels['event']} '{event}'의 {labels['input']}: {shown}" if language == "ko" else f"- {labels['input']} {event}: {shown}"
+
+    def update_text(names: Names, machine: Machine, path: str, value: str) -> str:
         attribute = path.removeprefix("this.")
         if attribute == path:
-            return f"{path} = {value}"
+            return f"{path} = {names.chosen.get(value, value)}"
         kind = names.field_types.get((machine.entity, attribute), "").removesuffix("?")
         return f"{names.field(machine.entity, attribute)} = {names.value(kind, value)}"
 
@@ -502,7 +517,7 @@ def render_machines(
         name = path.rpartition(".")[2]
         return name if name in machines and ("." in path or not machines[name].entity) else ""
 
-    def change_text(path: str, value: str) -> str:
+    def change_text(names: Names, path: str, value: str) -> str:
         name = changed(path)
         owner = path.rpartition(".")[0]
         owner = "" if owner == "this" else owner
@@ -511,7 +526,7 @@ def render_machines(
             return f"{prefix}{names.show(name)} = {names.value(name, value)}"
         return f"{owner}.{name} = {value}" if owner else f"{name} = {value}"
 
-    def every_text(change: Change) -> str:
+    def every_text(names: Names, change: Change) -> str:
         member = change.path.partition(".")[2]
         if member in machines:
             shown = f"{names.show(member)} = {names.value(member, change.value)}" if language == "ko" else f"{member} = {change.value}"
@@ -581,8 +596,12 @@ def render_machines(
         for event in machine.events:
             if event in machine.event_notes:
                 lines += [f"- {labels['event']}: {event_text(machine, event)}", f"  - {labels['why']}: {machine.event_notes[event]}"]
+        lines += [
+            inputs_text(event_text(machine, event), machine.parameters[event]) for event in machine.events if event in machine.parameters
+        ]
         lines.append("")
         for transition in machine.transitions:
+            event_names = names.choosing(machine.parameters.get(transition.event, []), labels["chosen"])
             source = state_text(machine, transition.source)
             target = state_text(machine, transition.target)
             event = event_text(machine, transition.event)
@@ -598,21 +617,23 @@ def render_machines(
                 for counter, operator, amount in transition.effects
             )
             effects_note = f" ({labels['counter']}: {effects})" if effects else ""
-            updates = ", ".join(update_text(machine, path, value) for path, value in transition.updates if not changed(path))
+            updates = ", ".join(
+                update_text(event_names, machine, path, value) for path, value in transition.updates if not changed(path)
+            )
             effects_note += f" ({labels['update']}: {updates})" if updates else ""
-            others = [change_text(path, value) for path, value in transition.updates if changed(path)]
-            others += [every_text(change) for change in transition.changes]
+            others = [change_text(event_names, path, value) for path, value in transition.updates if changed(path)]
+            others += [every_text(event_names, change) for change in transition.changes]
             effects_note += f" ({labels['also_changes']}: {', '.join(others)})" if others else ""
             after_note = f" ({labels['after']}: {transition.after})" if transition.after else ""
             if language == "ko":
                 subject = f"'{event}'" + ("이" if has_final_consonant(event) else "가")
-                guard = korean_condition(transition.conditions, names) + " " if transition.conditions else ""
+                guard = korean_condition(transition.conditions, event_names) + " " if transition.conditions else ""
                 lines.append(
                     f"- '{source}' 상태에서 {guard}{subject} 일어나면 '{target}' 상태가 된다. "
                     f"(주체: {actor}){after_note}{effects_note}{note}"
                 )
             else:
-                guard = f" when {english_condition(transition.conditions, names)}" if transition.conditions else ""
+                guard = f" when {english_condition(transition.conditions, event_names)}" if transition.conditions else ""
                 lines.append(
                     f"- In {source}{guard}, {event} moves to {target}. (actor: {actor}){after_note}{effects_note}{note}"
                 )
@@ -632,10 +653,11 @@ def render_machines(
                 note = assumption_text(handling.assumes, module, labels)
                 guard = ""
                 if handling.conditions:
+                    event_names = names.choosing(machine.parameters.get(handling.event, []), labels["chosen"])
                     guard = (
-                        f" ({korean_condition(handling.conditions, names)})"
+                        f" ({korean_condition(handling.conditions, event_names)})"
                         if language == "ko"
-                        else f" (when {english_condition(handling.conditions, names)})"
+                        else f" (when {english_condition(handling.conditions, event_names)})"
                     )
                 lines.append(f"- '{state}' + '{event}': {labels[handling.kind]}{guard}{note}")
                 if handling.why:
@@ -655,15 +677,24 @@ def render_machines(
                 and handling.why
             ]
         lines.append("")
+    def given_text(parameters: list[Parameter], arguments: list[list[str]], position: int) -> str:
+        values = arguments[position] if position < len(arguments) else []
+        kinds = [parameter.type.removesuffix("?") for parameter in parameters] + [""] * len(values)
+        return f"({', '.join(names.value(kind, value) for kind, value in zip(kinds, values))})" if values else ""
+
     for scenario in module.scenarios:
         machine = machines.get(scenario.machine)
         if machine is None:
             continue
+        events = ", ".join(
+            event_text(machine, e) + given_text(machine.parameters.get(e, []), scenario.arguments, position)
+            for position, e in enumerate(scenario.events)
+        )
         lines += [
             f"### {labels['scenarios']}: {scenario.name}",
             "",
             f"- {labels['start']}: {state_text(machine, scenario.start)}",
-            f"- {labels['events']}: {', '.join(event_text(machine, e) for e in scenario.events)}",
+            f"- {labels['events']}: {events}",
             f"- {labels['expect']}: {state_text(machine, scenario.expect)}",
             "",
         ]
@@ -674,10 +705,16 @@ def render_machines(
             for name, state in states.items()
         )
 
+    requested = {request.name: request for request in module.requests}
     for scenario in module.joint_scenarios:
         shown_events = ", ".join(
-            f"{names.show(name)}: {event_text(machines[name], event) if name in machines else event}" if name else names.show(event)
-            for name, event in scenario.events
+            (f"{names.show(name)}: {event_text(machines[name], event) if name in machines else event}" if name else names.show(event))
+            + given_text(
+                machines[name].parameters.get(event, []) if name in machines else requested[event].parameters if event in requested else [],
+                scenario.arguments,
+                position,
+            )
+            for position, (name, event) in enumerate(scenario.events)
         )
         lines += [
             f"### {labels['scenarios']}: {scenario.name}",
@@ -690,9 +727,13 @@ def render_machines(
 
     def request_sentence(request: Request, item: Transition | Handling) -> str:
         otherwise = isinstance(item, Handling) and not item.conditions
+        event_names = names.choosing(request.parameters, labels["chosen"])
         if isinstance(item, Transition):
-            changes = [change_text(path, value) if changed(path) else f"{path} = {value}" for path, value in item.updates]
-            changes += [every_text(change) for change in item.changes]
+            changes = [
+                change_text(event_names, path, value) if changed(path) else f"{path} = {event_names.chosen.get(value, value)}"
+                for path, value in item.updates
+            ]
+            changes += [every_text(event_names, change) for change in item.changes]
             joiner = ": " if language == "ko" else " "
             outcome = f"{labels['request_changes']}{joiner}{', '.join(changes)}" if changes else labels["accept"]
             after_note = f" ({labels['after']}: {item.after})" if item.after else ""
@@ -705,9 +746,9 @@ def render_machines(
         if otherwise:
             guard = labels["request_else"] + (" " if language == "ko" else ", ")
         elif item.conditions and language == "ko":
-            guard = korean_condition(item.conditions, names) + " "
+            guard = korean_condition(item.conditions, event_names) + " "
         elif item.conditions:
-            guard = f"When {english_condition(item.conditions, names)}, "
+            guard = f"When {english_condition(item.conditions, event_names)}, "
         else:
             guard = ""
         if language == "ko":
@@ -721,6 +762,8 @@ def render_machines(
         lines += [f"### {request.label if language == 'ko' and request.label else request.name}", ""]
         if request.why:
             lines += [request.why, ""]
+        if request.parameters:
+            lines.append(inputs_text(names.show(request.name), request.parameters))
         for item in sorted([*request.transitions, *request.handlings], key=lambda item: item.line):
             lines.append(request_sentence(request, item))
             if item.why:

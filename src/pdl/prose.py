@@ -1,8 +1,9 @@
 """Deterministic sentences for rules, built from labels and Korean particle rules."""
 
+from copy import copy
 from typing import assert_never
 
-from .model import And, Atom, Can, Eventually, Exists, ForAll, Formula, Implies, InSet, Module, Not, Or, Rule
+from .model import And, Atom, Can, Eventually, Exists, ForAll, Formula, Implies, InSet, Module, Not, Or, Parameter, Rule
 
 HANGUL_FIRST = 0xAC00
 HANGUL_LAST = 0xD7A3
@@ -15,6 +16,7 @@ class Names:
         self.field_types = {(e.name, n): t for e in module.entities for n, t in e.fields}
         self.field_labels: dict[tuple[str, str], str] = {}
         self.constants = {constant.name for constant in module.constants}
+        self.chosen: dict[str, str] = {}
         if language != "ko":
             self.value_labels: dict[tuple[str, str], str] = {}
             return
@@ -67,7 +69,26 @@ class Names:
         return label or self.show(type_name)
 
     def value(self, variable: str, value: str) -> str:
+        if value in self.chosen:
+            return self.chosen[value]
         return self.value_labels.get((variable, value)) or (self.show(value) if value in self.constants else value)
+
+    def choosing(self, parameters: list[Parameter], prefix: str) -> "Names":
+        """Returns a copy that names each parameter of an event by the prefix and the label of the set that it ranges over."""
+        if not parameters:
+            return self
+        chosen = copy(self)
+        chosen.labels = dict(self.labels)
+        chosen.value_labels = dict(self.value_labels)
+        chosen.chosen = dict(self.chosen)
+        for parameter in parameters:
+            base = parameter.type.removesuffix("?")
+            wording = f"{prefix} {self.show(base)}"
+            chosen.labels[parameter.name] = wording
+            chosen.chosen[parameter.name] = wording
+            labels = {(parameter.name, value): label for (owner, value), label in self.value_labels.items() if owner == base}
+            chosen.value_labels.update(labels)
+        return chosen
 
 
 def has_final_consonant(text: str) -> bool:

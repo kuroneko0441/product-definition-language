@@ -13,12 +13,14 @@ from .model import (
     Exists,
     ForAll,
     Formula,
+    Handling,
     Implies,
     InSet,
     Machine,
     Module,
     Not,
     Or,
+    Parameter,
     Premise,
     Request,
     Transition,
@@ -36,7 +38,13 @@ class Leaf:
     kind: str
     text: str
     type: str = ""
+    # A constant that stands for a parameter of an event keeps every value that the parameter ranges over.
     domain: tuple[str, ...] = ()
+
+
+def chosen_variable(owner: str, event: str, parameter: str) -> str:
+    """Names the variable that holds the value an actor chooses for a parameter of an event of the owner machine or of no machine."""
+    return ".".join(part for part in (owner, event, parameter) if part)
 
 
 class ExpansionError(Exception):
@@ -66,6 +74,13 @@ def decided(formula: Formula) -> bool | None:
             return deciding
         return None if None in parts else not deciding
     return None
+
+
+def settled(conditions: list[Formula]) -> list[Formula] | None:
+    """Returns the conditions without those that always hold, or None when one never holds."""
+    if any(decided(condition) is False for condition in conditions):
+        return None
+    return [condition for condition in conditions if decided(condition) is not True]
 
 
 def terms(formula: Formula) -> list[str]:
@@ -145,6 +160,54 @@ class Expander:
             values = [str(number) for number in range(constant.low, constant.high + 1)]
             self.variables[constant.name] = EnumDefinition(constant.line, constant.name, values)
             self.rigid.append(constant.name)
+        self.choices: dict[tuple[str, str], list[tuple[Parameter, list[Leaf]]]] = {}
+        events = [(machine.name, event, listed) for machine in module.machines for event, listed in machine.parameters.items()]
+        events += [("", request.name, request.parameters) for request in module.requests if request.parameters]
+        for owner, event, listed in events:
+            if (owner, event) not in self.choices:
+                self.choices[(owner, event)] = [(parameter, self.arguments(owner, event, parameter)) for parameter in listed]
+
+    def arguments(self, owner: str, event: str, parameter: Parameter) -> list[Leaf]:
+        """Returns a constant for each value that a parameter ranges over and declares the variable that holds the chosen one."""
+        title = f"{owner}.{event}" if owner else event
+        base = parameter.type.removesuffix("?")
+        subject = (title, parameter.name, base)
+        values: list[str] = []
+        if base in self.enums:
+            values = [*self.enums[base].values, *([NONE] if parameter.type.endswith("?") else [])]
+        elif base in self.atoms:
+            values = list(self.atoms[base])
+            if parameter.type.endswith("?"):
+                message = f"parameter {parameter.name} of {title} ranges over the instances of {base}, so it takes no ?"
+                self.problems.append(("UNDEFINED", message, parameter.line, subject))
+        elif base in self.entities:
+            message = f"entity {base} of parameter {parameter.name} of {title} has no scope"
+            self.problems.append(("UNDEFINED", message, parameter.line, subject))
+        else:
+            message = f"{base} of parameter {parameter.name} of {title} is not an enum or a scoped entity"
+            self.problems.append(("UNDEFINED", message, parameter.line, subject))
+        if values:
+            variable = chosen_variable(owner, event, parameter.name)
+            self.variables[variable] = EnumDefinition(parameter.line, variable, values)
+        return [Leaf("const", value, base, tuple(values)) for value in values]
+
+    def combinations(
+        self, owner: str, event: str, formulas: list[Formula], paths: list[str]
+    ) -> list[tuple[list[Formula], dict[str, Leaf]]] | None:
+        """Returns the conditions that name the values and the bindings of each combination of the parameters that a clause reads.
+
+        A clause that reads no parameter gets None.
+        """
+        heads = {term.split(".")[0] for formula in formulas for term in terms(formula)}
+        heads |= {path.split(".")[0] for path in paths}
+        read = [(parameter, leaves) for parameter, leaves in self.choices.get((owner, event), []) if parameter.name in heads]
+        if not read:
+            return None
+        result = []
+        for chosen in product(*(leaves for _, leaves in read)):
+            named = [Atom(chosen_variable(owner, event, parameter.name), "=", leaf.text) for (parameter, _), leaf in zip(read, chosen)]
+            result.append((named, {parameter.name: leaf for (parameter, _), leaf in zip(read, chosen)}))
+        return result
 
     def maximum(self, machine: Machine, counter: str) -> int:
         constant = self.constants.get(machine.counter_bounds.get(counter, ""))
@@ -377,6 +440,17 @@ class Expander:
             raise
         if machine and self.foreign(name, line):
             raise ExpansionError(refused, path)
+        argument = environment.get(value)
+        if argument is not None and argument.domain:
+            if machine:
+                raise ExpansionError(f"a clause sets {path} to a state, not to parameter {value}", path, value)
+            unfit = [option for option in argument.domain if option not in leaf.domain]
+            if unfit:
+                raise ExpansionError(f"value {unfit[0]} of parameter {value} is not a value of {path}", path, value, unfit[0])
+            if argument.type != leaf.type:
+                kind = argument.type + ("?" if NONE in argument.domain else "")
+                raise ExpansionError(f"parameter {value} ranges over {kind}, which is not the type of {path}", path, value)
+            value = argument.text
         if value not in leaf.domain:
             raise ExpansionError(f"{value} is not a {'state' if machine else 'value'} of {path}", path, value)
         return leaf.text, value
@@ -417,6 +491,39 @@ class Expander:
         return certain, conditional
 
     def transitions(
+        self, machine: Machine, transition: Transition, environment: dict[str, Leaf], prefix: str
+    ) -> list[Transition]:
+        """Returns the copies of a clause, one for each combination of the parameters it reads and of its undecided conditional changes."""
+        owner = machine.name if transition.source else ""
+        formulas = [*transition.conditions, *(change.condition for change in transition.changes if change.condition is not None)]
+        paths = [part for update in transition.updates for part in update] + [change.value for change in transition.changes]
+        combinations = self.combinations(owner, transition.event, formulas, paths)
+        if combinations is None:
+            return self.split(machine, transition, environment, prefix)
+        noted = len(self.problems)
+        copies: list[Transition] = []
+        for named, chosen in combinations:
+            for copy in self.split(machine, transition, {**environment, **chosen}, prefix):
+                conditions = settled(copy.conditions)
+                if conditions is not None:
+                    copies.append(replace(copy, conditions=[*named, *conditions], variant=len(copies)))
+        self.problems[noted:] = list(dict.fromkeys(self.problems[noted:]))
+        return copies
+
+    def handlings(self, owner: str, handling: Handling, environment: dict[str, Leaf], subject: tuple[str, ...]) -> list[Handling]:
+        combinations = self.combinations(owner, handling.event, handling.conditions, [])
+        if combinations is None:
+            return [replace(handling, conditions=self.formulas(handling.conditions, environment, handling.line, subject))]
+        noted = len(self.problems)
+        copies: list[Handling] = []
+        for named, chosen in combinations:
+            conditions = settled(self.formulas(handling.conditions, {**environment, **chosen}, handling.line, subject))
+            if conditions is not None:
+                copies.append(replace(handling, conditions=[*named, *conditions], variant=len(copies)))
+        self.problems[noted:] = list(dict.fromkeys(self.problems[noted:]))
+        return copies
+
+    def split(
         self, machine: Machine, transition: Transition, environment: dict[str, Leaf], prefix: str
     ) -> list[Transition]:
         name = prefix + machine.name
@@ -468,13 +575,9 @@ class Expander:
                 for copy in self.transitions(machine, transition, environment, prefix)
             ],
             handlings=[
-                replace(
-                    handling,
-                    conditions=self.formulas(
-                        handling.conditions, environment, handling.line, (name, handling.state, handling.event)
-                    ),
-                )
+                copy
                 for handling in machine.handlings
+                for copy in self.handlings(machine.name, handling, environment, (name, handling.state, handling.event))
             ],
         )
 
@@ -483,10 +586,7 @@ class Expander:
         return replace(
             request,
             transitions=[copy for transition in request.transitions for copy in self.transitions(stand_in, transition, {}, "")],
-            handlings=[
-                replace(handling, conditions=self.formulas(handling.conditions, {}, handling.line, (request.name,)))
-                for handling in request.handlings
-            ],
+            handlings=[copy for handling in request.handlings for copy in self.handlings("", handling, {}, (request.name,))],
         )
 
     def module_machines(self) -> list[Machine]:
@@ -561,4 +661,7 @@ def expand(module: Module) -> tuple[Module, list[Problem]]:
     expanded.variables = list(expander.variables.values())
     expanded.rigid = expander.rigid
     expanded.mutable = expander.mutable
+    expanded.choices = [
+        chosen_variable(owner, event, parameter.name) for (owner, event), read in expander.choices.items() for parameter, _ in read
+    ]
     return expanded, expander.problems

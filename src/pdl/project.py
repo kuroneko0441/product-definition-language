@@ -161,6 +161,12 @@ def collect(path: Path, module: Module) -> dict[str, Entry]:
             machine.cyclic,
             tuple(sorted(machine.counters.items())),
             tuple(sorted(machine.state_stored.items())),
+            tuple(
+                sorted(
+                    (event, tuple((parameter.name, parameter.type) for parameter in parameters))
+                    for event, parameters in machine.parameters.items()
+                )
+            ),
         )
         add(machine.name, machine.line, "machine", signature, machine.label)
     for request in module.requests:
@@ -204,7 +210,7 @@ def difference(category: str, left: tuple, right: tuple) -> str:
         if left != right:
             parts.append(f"range {left[0]}..{left[1]} against {right[0]}..{right[1]}")
     elif category == "machine":
-        labels = ("states", "events", "initial state", "terminal states", "cyclic flag", "counters", "the stored texts")
+        labels = ("states", "events", "initial state", "terminal states", "cyclic flag", "counters", "the stored texts", "event parameters")
         parts = [f"{label} differ" for label, a, b in zip(labels, left, right) if a != b]
     elif category == "unknown":
         parts = [f"{label} {a or 'none'} against {b or 'none'}" for label, a, b in zip(("policy", *UNKNOWN_COMPARED), left, right) if a != b]

@@ -134,6 +134,15 @@ class Change:
 
 
 @dataclass
+class Parameter:
+    """A value that the actor of an event chooses, from an enum or from the instances of a scoped entity."""
+
+    line: int
+    name: str
+    type: str
+
+
+@dataclass
 class Transition:
     line: int
     # A clause of an event without a machine has no state, so its source and target are empty.
@@ -168,6 +177,8 @@ class Handling:
     assumes: list[str] = field(default_factory=list)
     conditions: list["Formula"] = field(default_factory=list)
     actors: list[str] = field(default_factory=list)
+    # Expansion copies a guarded clause that reads a parameter once for each value, and the copies differ in this number.
+    variant: int = 0
 
 
 @dataclass
@@ -180,6 +191,7 @@ class Request:
     handlings: list[Handling] = field(default_factory=list)
     label: str = ""
     why: str = ""
+    parameters: list[Parameter] = field(default_factory=list)
 
 
 @dataclass
@@ -204,6 +216,7 @@ class Machine:
     counter_bounds: dict[str, str] = field(default_factory=dict)
     event_notes: dict[str, str] = field(default_factory=dict)
     state_stored: dict[str, str] = field(default_factory=dict)
+    parameters: dict[str, list[Parameter]] = field(default_factory=dict)
 
 
 @dataclass
@@ -215,6 +228,8 @@ class Scenario:
     events: list[str]
     expect: str
     given: list["Formula"] = field(default_factory=list)
+    # The values given to the parameters of each event, in the order of the events.
+    arguments: list[list[str]] = field(default_factory=list)
 
 
 @dataclass
@@ -224,6 +239,7 @@ class JointScenario:
     start: dict[str, str]
     events: list[tuple[str, str]]
     expect: dict[str, str]
+    arguments: list[list[str]] = field(default_factory=list)
 
 
 @dataclass
@@ -404,6 +420,8 @@ class Module:
     variables: list[EnumDefinition] = field(default_factory=list)
     rigid: list[str] = field(default_factory=list)
     mutable: dict[str, str] = field(default_factory=dict)
+    # Expansion adds a variable for each parameter of an event, which the actor chooses anew at each step.
+    choices: list[str] = field(default_factory=list)
     fair: list[tuple[int, str, str, list[str]]] = field(default_factory=list)
     predicates: list[Predicate] = field(default_factory=list)
     functions: list[Function] = field(default_factory=list)

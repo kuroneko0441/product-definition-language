@@ -3761,5 +3761,388 @@ class ImportedRequestTest(unittest.TestCase):
         self.assertEqual(conflicts, [("INCONSISTENT", "other.pdl", "event OpenGate differs from base.pdl:9: a plan defines an event once")])
 
 
+CAUSES = """module photos
+permission EditGroundTruth
+actor Worker grants EditGroundTruth
+Cause : {Blur, Glare, Crop}
+OcrReportPhoto key (id) passive {
+    id: Text
+    cause: Cause? var init none
+}
+scope OcrReportPhoto 1
+Report of OcrReportPhoto : {Open, Closed} init Open final {Closed}
+Report.RecordCause(c in Cause?) @EditGroundTruth {
+    Report = Open => this.cause' = c
+    else reject
+}
+Report.Close @EditGroundTruth {
+    Report = Open => Report' = Closed
+    else reject
+}
+"""
+RECORD = "    Report = Open => this.cause' = c\n    else reject\n"
+CAUSES_TEXT = """text {
+    module "사진 원인"
+    EditGroundTruth "정답 편집"
+    Cause "원인"
+    Cause.Blur "흐림"
+    Cause.Glare "반사"
+    Cause.Crop "잘림"
+    OcrReportPhoto "사진"
+    OcrReportPhoto.cause "원인"
+    Report "보고"
+    Report.Open "열림"
+    Report.Closed "닫힘"
+    Report.RecordCause "원인 기록"
+    Report.Close "닫기"
+}
+"""
+CAUSE_VARIABLE = "Report.RecordCause.c"
+BARE = CAUSES.replace("Report.RecordCause(c in Cause?) @EditGroundTruth {\n" + RECORD + "}\n", "")
+UNBOUND = BARE.replace("of OcrReportPhoto :", ":")
+
+
+def reaching(value: str) -> str:
+    return f"prop reaches_{value}: reachable all p in OcrReportPhoto: p.cause = {value}\n"
+
+
+class ParameterTest(unittest.TestCase):
+    def findings(self, text: str) -> list[tuple[str, str]]:
+        return [(f.kind, f.message) for f in check(parse_module(text))]
+
+    def error(self, text: str) -> str:
+        with self.assertRaises(PdlSyntaxError) as raised:
+            parse_module(text)
+        return raised.exception.message
+
+    def test_the_example_builds_clean_and_the_field_takes_each_value(self):
+        self.assertEqual(self.findings(CAUSES), [])
+        self.assertEqual(self.findings(CAUSES + CAUSES_TEXT), [])
+        for value in ("Blur", "Glare", "Crop", "none"):
+            with self.subTest(value=value):
+                self.assertEqual(self.findings(CAUSES + reaching(value)), [])
+        never = CAUSES + "prop never_glare: always all p in OcrReportPhoto: p.cause != Glare\n"
+        failed = check(parse_module(never))
+        self.assertEqual([f.kind for f in failed], ["ASSERTION_FAILED"])
+        self.assertEqual(failed[0].witness.path if failed[0].witness else [], ["OcrReportPhoto1.Report: RecordCause"])
+        literal = CAUSES.replace("this.cause' = c", "this.cause' = Blur")
+        self.assertEqual([kind for kind, _ in self.findings(literal + reaching("Glare"))], ["ASSERTION_FAILED"])
+        module = parse_module(CAUSES)
+        self.assertEqual([(p.name, p.type) for p in module.machines[0].parameters["RecordCause"]], [("c", "Cause?")])
+
+    def test_an_optional_parameter_stores_none(self):
+        back = CAUSES + "prop back: always all p in OcrReportPhoto: p.Report = Open & p.cause = Blur => can p.cause = none\n"
+        self.assertEqual(self.findings(back), [])
+        required = back.replace("(c in Cause?)", "(c in Cause)")
+        self.assertEqual([kind for kind, _ in self.findings(required)], ["ASSERTION_FAILED"])
+
+    def test_the_copies_of_a_clause_differ_in_the_value_and_count_as_one_clause(self):
+        machine = expand(parse_module(CAUSES))[0].machines[0]
+        copies = [t for t in machine.transitions if t.event == "RecordCause"]
+        self.assertEqual([t.variant for t in copies], [0, 1, 2, 3])
+        self.assertEqual([t.conditions for t in copies], [[Atom(CAUSE_VARIABLE, "=", value)] for value in ("Blur", "Glare", "Crop", "none")])
+        self.assertEqual([t.updates for t in copies], [[("OcrReportPhoto1.cause", value)] for value in ("Blur", "Glare", "Crop", "none")])
+        self.assertEqual(len({t.line for t in copies}), 1)
+        ownerless = CAUSES.replace("Report.RecordCause(c in Cause?) @EditGroundTruth {", "Report.RecordCause(c in Cause?) {")
+        self.assertEqual(self.findings(ownerless), [("OWNERLESS", "Open -> Open on RecordCause has no actor")])
+        undeclared = CAUSES.replace("this.cause' = c\n", "this.cause' = c assuming ghost\n")
+        self.assertEqual(self.findings(undeclared), [("UNDEFINED", "assumption ghost of Open -> Open on RecordCause is not declared as unknown")])
+
+    def test_a_guard_reads_the_parameter_and_drops_the_copies_it_rules_out(self):
+        guarded = CAUSES.replace(RECORD, "    c = Blur => reject\n    Report = Open & c != Blur => this.cause' = c\n    else reject\n")
+        self.assertEqual(self.findings(guarded), [])
+        self.assertEqual(self.findings(guarded + "prop no_blur: always all p in OcrReportPhoto: p.cause != Blur\n"), [])
+        machine = expand(parse_module(guarded))[0].machines[0]
+        self.assertEqual([t.updates[0][1] for t in machine.transitions if t.event == "RecordCause"], ["Glare", "Crop", "none"])
+        refusals = [h for h in machine.handlings if h.event == "RecordCause" and h.kind == "reject" and h.conditions]
+        self.assertEqual([(h.state, h.conditions) for h in refusals], [("*", [Atom(CAUSE_VARIABLE, "=", "Blur")])])
+        listed = CAUSES.replace(RECORD, "    Report = Open & c in {Blur, Glare} => this.cause' = c\n    else reject\n")
+        self.assertEqual(self.findings(listed + reaching("Glare")), [])
+        self.assertEqual([kind for kind, _ in self.findings(listed + reaching("Crop"))], ["ASSERTION_FAILED"])
+        compared = CAUSES.replace(RECORD, "    Report = Open & this.cause = c => accept\n    Report = Open & this.cause != c => this.cause' = c\n    else reject\n")
+        self.assertEqual(self.findings(compared + reaching("Crop")), [])
+
+    def test_coverage_and_conflicts_are_judged_for_each_value(self):
+        uncovered = CAUSES.replace(RECORD, "    Report = Open & c != none => this.cause' = c\n    Report = Closed => reject\n")
+        found = check(parse_module(uncovered))
+        self.assertEqual(
+            [(f.kind, f.message) for f in found],
+            [("UNCOVERED", f"Open on RecordCause has no outcome when {CAUSE_VARIABLE}=none (1 combinations)")],
+        )
+        self.assertEqual(found[0].subject, ("OcrReportPhoto1.Report", "Open", "RecordCause"))
+        self.assertEqual(found[0].witness.assignment if found[0].witness else {}, {CAUSE_VARIABLE: "none"})
+        clash = CAUSES.replace(
+            RECORD, "    Report = Open & c in {Blur, Glare} => this.cause' = c\n    Report = Open & c = Glare => this.cause' = Crop\n    else reject\n"
+        )
+        self.assertEqual(
+            self.findings(clash), [("CONTRADICTION", f"Open on RecordCause has conflicting outcomes when {CAUSE_VARIABLE}=Glare (1 combinations)")]
+        )
+        refused = CAUSES.replace(RECORD, "    Report = Open => this.cause' = c\n    c = Crop => reject\n    else reject\n")
+        self.assertEqual(
+            self.findings(refused), [("CONTRADICTION", f"Open on RecordCause has conflicting outcomes when {CAUSE_VARIABLE}=Crop (1 combinations)")]
+        )
+        for text, expected in ((CAUSES, Counter()), (uncovered, Counter({"UNCOVERED": 1})), (clash, Counter({"CONTRADICTION": 1}))):
+            with self.subTest(text=text[-120:]):
+                with mock.patch("pdl.checks.worlds", side_effect=static_only):
+                    solved = Counter(f.kind for f in check(parse_module(text)) if f.kind in ("CONTRADICTION", "UNCOVERED"))
+                self.assertEqual(solved, expected)
+
+    def test_the_value_of_a_parameter_fits_the_field(self):
+        required = CAUSES.replace("Cause? var init none", "Cause var init Blur")
+        self.assertEqual(self.findings(required), [("UNDEFINED", "value none of parameter c is not a value of this.cause")])
+        self.assertEqual(self.findings(required.replace("(c in Cause?)", "(c in Cause)")), [])
+        narrow = CAUSES.replace("Cause : {Blur, Glare, Crop}", "Cause : {Blur, Glare, Crop}\nSmall : {Blur, Glare}").replace(
+            "cause: Cause? var init none", "cause: Small? var init none"
+        )
+        self.assertEqual(self.findings(narrow), [("UNDEFINED", "value Crop of parameter c is not a value of this.cause")])
+        same = narrow.replace("(c in Cause?)", "(c in Twin?)").replace("Small : {Blur, Glare}", "Small : {Blur, Glare}\nTwin : {Blur, Glare}")
+        self.assertEqual(self.findings(same), [("UNDEFINED", "parameter c ranges over Twin?, which is not the type of this.cause")])
+
+    def test_a_parameter_ranges_over_an_enum_or_a_scoped_entity(self):
+        for kind, message in (
+            ("Ghost", "Ghost of parameter c of Report.RecordCause is not an enum or a scoped entity"),
+            ("Text", "Text of parameter c of Report.RecordCause is not an enum or a scoped entity"),
+            ("Report", "Report of parameter c of Report.RecordCause is not an enum or a scoped entity"),
+            ("limit", "limit of parameter c of Report.RecordCause is not an enum or a scoped entity"),
+            ("Shelf", "entity Shelf of parameter c of Report.RecordCause has no scope"),
+            ("OcrReportPhoto?", "parameter c of Report.RecordCause ranges over the instances of OcrReportPhoto, so it takes no ?"),
+        ):
+            with self.subTest(kind=kind):
+                text = CAUSES.replace("(c in Cause?)", f"(c in {kind})").replace("scope OcrReportPhoto 1", "scope OcrReportPhoto 1\nShelf passive {}\nconst limit : 1..2")
+                self.assertIn(("UNDEFINED", message), self.findings(text))
+
+    def test_a_parameter_ranges_over_the_instances_of_an_entity(self):
+        chosen = BARE.replace("scope OcrReportPhoto 1", "scope OcrReportPhoto 2") + (
+            "event Pick(p in OcrReportPhoto, c in Cause?) @EditGroundTruth {\n"
+            "    p.Report = Open => p.cause' = c\n"
+            "    else reject\n"
+            "}\n"
+        )
+        self.assertEqual(self.findings(chosen + reaching("Glare")), [])
+        request = expand(parse_module(chosen))[0].requests[0]
+        self.assertEqual(len(request.transitions), 8)
+        self.assertIn([Atom("Pick.p", "=", "OcrReportPhoto2"), Atom("Pick.c", "=", "Crop"), Atom("OcrReportPhoto2.Report", "=", "Open")], [t.conditions for t in request.transitions])
+        closing = chosen.replace("p.Report = Open => p.cause' = c", "p.Report = Open => p.Report' = Closed").replace("(p in OcrReportPhoto, c in Cause?)", "(p in OcrReportPhoto)")
+        self.assertEqual(self.findings(closing + "prop closes: reachable all p in OcrReportPhoto: p.Report = Closed\n"), [])
+        self.assertEqual(self.findings(chosen.replace("p.Report = Open =>", "p.Report = Open & p.cause = Blur =>")), [])
+
+    def test_the_name_of_a_parameter_is_local_and_new(self):
+        for parameters, message in (
+            ("(c in Cause, c in Cause?)", "parameter c of Report.RecordCause is declared twice"),
+            ("(Cause in Cause?)", "parameter Cause of Report.RecordCause repeats the name of a definition"),
+            ("(Worker in Cause?)", "parameter Worker of Report.RecordCause repeats the name of a definition"),
+            ("(Blur in Cause?)", "parameter Blur of Report.RecordCause repeats a value of an enum or a state of a machine"),
+            ("(Open in Cause?)", "parameter Open of Report.RecordCause repeats a value of an enum or a state of a machine"),
+            ("(this in Cause?)", "parameter this of Report.RecordCause takes the name that names the instance of a clause"),
+        ):
+            with self.subTest(parameters=parameters):
+                self.assertEqual(self.error(CAUSES.replace("(c in Cause?)", parameters)), message)
+        bound = CAUSES.replace(RECORD, "    Report = Open & (all c in OcrReportPhoto: c.cause = none) => this.cause' = c\n    else reject\n")
+        self.assertEqual(self.error(bound), "parameter c of Report.RecordCause is bound again by a quantifier of the event")
+        every = CAUSES.replace(RECORD, "    Report = Open => all c in OcrReportPhoto: c.cause' = Blur\n    else reject\n")
+        self.assertEqual(self.error(every), "parameter c of Report.RecordCause is bound again by a quantifier of the event")
+        shared = CAUSES + "Report.Clear(c in Cause) @EditGroundTruth {\n    Report = Open & c = Blur => this.cause' = none\n    else reject\n}\n"
+        self.assertEqual(self.findings(shared), [])
+        self.assertEqual(self.error(CAUSES.replace("(c in Cause?)", "()")), "expected a name but found ')'")
+        again = CAUSES + "Report.RecordCause @EditGroundTruth {\n    Report = Closed => reject\n}\n"
+        self.assertEqual(self.error(again), "event Report.RecordCause is declared again with other parameters")
+
+    def test_a_machine_state_is_not_set_from_a_parameter(self):
+        own = CAUSES.replace("this.cause' = c", "Report' = c")
+        self.assertEqual(self.error(own), "a clause sets Report to a state, not to parameter c")
+        self.assertEqual(self.error(CAUSES.replace("this.cause' = c", "this.Report' = c")), "a clause sets Report to a state, not to parameter c")
+        other = CAUSES + "Desk : {Free, Busy} init Free cyclic\n"
+        other = other.replace("this.cause' = c", "Desk' = c")
+        self.assertIn(("UNDEFINED", "a clause sets Desk to a state, not to parameter c"), self.findings(other))
+
+    def test_a_change_for_every_instance_stores_the_parameter(self):
+        text = BARE.replace("scope OcrReportPhoto 1", "scope OcrReportPhoto 2") + (
+            "event MarkAll(c in Cause) @EditGroundTruth {\n"
+            "    => all p in OcrReportPhoto: p.Report = Open => p.cause' = c\n"
+            "}\n"
+        )
+        self.assertEqual(self.findings(text + reaching("Crop")), [])
+        same = "prop same: always all a in OcrReportPhoto: all b in OcrReportPhoto: a.Report = Open & b.Report = Open & a.cause != none => a.cause = b.cause\n"
+        self.assertEqual(self.findings(text + same), [])
+        request = expand(parse_module(text))[0].requests[0]
+        self.assertEqual(len(request.transitions), 12)
+        self.assertEqual({t.line for t in request.transitions}, {request.transitions[0].line})
+        ownerless = text.replace("event MarkAll(c in Cause) @EditGroundTruth {", "event MarkAll(c in Cause) {")
+        self.assertEqual(self.findings(ownerless), [("OWNERLESS", "MarkAll has no actor")])
+        module = parse_module(ownerless)
+        self.assertEqual(render(module, check(module)).count("다음을 변경한다"), 1)
+
+    def test_an_event_without_a_machine_takes_parameters(self):
+        mark = "event Mark(c in Cause?) @EditGroundTruth {\n    c = Blur => reject\n    c != Blur => OcrReportPhoto1.cause' = c\n}\n"
+        text = BARE + mark
+        self.assertEqual(self.findings(text + reaching("Glare")), [])
+        self.assertEqual([kind for kind, _ in self.findings(text + reaching("Blur"))], ["ASSERTION_FAILED"])
+        open_case = text.replace("    c = Blur => reject\n", "")
+        self.assertEqual(self.findings(open_case), [("UNCOVERED", "Mark has no outcome when Mark.c=Blur (1 combinations)")])
+        self.assertEqual([(p.name, p.type) for p in parse_module(text).requests[0].parameters], [("c", "Cause?")])
+        refused = "scenario r: Mark is not accepted (Mark.c=Blur, OcrReportPhoto1.cause=none, Report=Open)"
+        for run, expected in (
+            ("run r: Report = Open -> Mark(Glare), Report.Close -> Report = Closed", []),
+            ("run r: Report = Open -> Mark(none) -> Report = Open", []),
+            ("run r: Report = Open -> Mark(Blur) -> Report = Open", [("SCENARIO_FAILED", refused)]),
+            ("run r: Report = Open -> Mark -> Report = Open", [("UNDEFINED", "scenario r: Mark takes 1 argument but is given 0")]),
+            ("run r: Report = Open -> Mark(Glow) -> Report = Open", [("UNDEFINED", "scenario r: Glow is not a value of parameter c of Mark")]),
+        ):
+            with self.subTest(run=run):
+                self.assertEqual(self.findings(UNBOUND + mark + run + "\n"), expected)
+
+    def test_conditional_changes_and_values_split_one_clause(self):
+        text = CAUSES.replace("scope OcrReportPhoto 1", "scope OcrReportPhoto 2").replace("    id: Text\n", "    id: Text\n    picked: Flag\n")
+        text = text.replace("Cause : {Blur, Glare, Crop}", "Cause : {Blur, Glare, Crop}\nFlag : {No, Yes}")
+        text += "event MarkPicked(c in Cause) {\n    => all p in OcrReportPhoto: p.picked = Yes => p.cause' = c\n}\n"
+        self.assertEqual(self.findings(text), [("OWNERLESS", "MarkPicked has no actor")])
+        request = expand(parse_module(text))[0].requests[0]
+        self.assertEqual([t.variant for t in request.transitions], list(range(12)))
+        module = parse_module(text)
+        for language, sentence in (("ko", "다음을 변경한다"), ("en", "MarkPicked changes")):
+            self.assertEqual(render(module, check(module), language).count(sentence), 1)
+
+    def test_a_run_gives_the_values_of_the_parameters(self):
+        guarded = CAUSES.replace(RECORD, "    c = Blur => reject\n    Report = Open & c != Blur => this.cause' = c\n    else reject\n")
+        for run, expected in (
+            ("run r: Report = Open -> RecordCause(Glare), Close -> Report = Closed", []),
+            ("run r: Report = Open -> RecordCause(none), RecordCause(Crop) -> Report = Open", []),
+            ("run r: Report = Open -> RecordCause(Blur) -> Report = Open", [("SCENARIO_FAILED", "scenario r: RecordCause is not accepted in Open")]),
+            ("run r: Report = Open -> RecordCause(Glow) -> Report = Open", [("UNDEFINED", "scenario r: Glow is not a value of parameter c of RecordCause")]),
+            ("run r: Report = Open -> RecordCause -> Report = Open", [("UNDEFINED", "scenario r: RecordCause takes 1 argument but is given 0")]),
+            ("run r: Report = Open -> RecordCause(Blur, Glare) -> Report = Open", [("UNDEFINED", "scenario r: RecordCause takes 1 argument but is given 2")]),
+            ("run r: Report = Open -> Close(Blur) -> Report = Closed", [("UNDEFINED", "scenario r: Close takes no argument but is given 1")]),
+            ("run r: Report = Open -> Report.RecordCause(Glare), Report.Close -> Report = Closed", []),
+            (
+                "run r: Report = Open -> Report.RecordCause(Blur) -> Report = Open",
+                [("SCENARIO_FAILED", f"scenario r: Report.RecordCause is not accepted in Open (OcrReportPhoto1.cause=none, Report=Open, {CAUSE_VARIABLE}=Blur)")],
+            ),
+            ("run r: Report = Open -> Report.RecordCause(Glow) -> Report = Open", [("UNDEFINED", "scenario r: Glow is not a value of parameter c of Report.RecordCause")]),
+        ):
+            with self.subTest(run=run):
+                text = guarded if "Report.Record" not in run else guarded.replace("of OcrReportPhoto :", ":").replace("this.cause", "OcrReportPhoto1.cause")
+                self.assertEqual(self.findings(text + run + "\n"), expected)
+        self.assertEqual(self.error(CAUSES + "run r: Report = Open -> RecordCause() -> Report = Open\n"), "expected a name but found ')'")
+        scenario = parse_module(CAUSES + "run r: Report = Open -> RecordCause(Glare), Close -> Report = Closed\n").scenarios[0]
+        self.assertEqual((scenario.events, scenario.arguments), (["RecordCause", "Close"], [["Glare"], []]))
+
+    def test_two_parameters_take_every_combination(self):
+        text = CAUSES.replace("    cause: Cause? var init none\n", "    cause: Cause? var init none\n    second: Cause? var init none\n")
+        text = text.replace("(c in Cause?)", "(c in Cause, d in Cause?)").replace("this.cause' = c", "this.cause' = c & this.second' = d")
+        self.assertEqual(self.findings(text + "prop both: reachable all p in OcrReportPhoto: p.cause = Crop & p.second = Glare\n"), [])
+        machine = expand(parse_module(text))[0].machines[0]
+        self.assertEqual(len([t for t in machine.transitions if t.event == "RecordCause"]), 12)
+        partial = text.replace(
+            "    Report = Open => this.cause' = c & this.second' = d\n    else reject\n",
+            "    Report = Open & d != none => this.cause' = c & this.second' = d\n    Report = Open & c = Blur & d = none => accept\n    Report = Closed => reject\n",
+        )
+        found = self.findings(partial)
+        self.assertEqual([kind for kind, _ in found], ["UNCOVERED"])
+        self.assertIn("Report.RecordCause.c=Crop, Report.RecordCause.d=none", found[0][1])
+        self.assertIn("(2 combinations)", found[0][1])
+        run = "run r: Report = Open -> RecordCause(Crop, none), Close -> Report = Closed\n"
+        self.assertEqual(self.findings(text + run), [])
+
+    def test_fair_names_an_event_with_parameters(self):
+        fair = CAUSES.replace("(c in Cause?)", "(c in Cause)") + "fair Report.RecordCause\n"
+        fair += "prop settles: eventually all p in OcrReportPhoto: p.cause != none | p.Report = Closed\n"
+        self.assertEqual(self.findings(fair), [])
+        self.assertEqual([kind for kind, _ in self.findings(fair.replace("fair Report.RecordCause\n", ""))], ["ASSERTION_FAILED"])
+
+    def test_the_symbolic_check_agrees_with_enumeration(self):
+        for text in (
+            CAUSES + reaching("Glare"),
+            CAUSES + "prop never_glare: always all p in OcrReportPhoto: p.cause != Glare\n",
+            CAUSES.replace("this.cause' = c", "this.cause' = Blur") + reaching("Glare"),
+        ):
+            with self.subTest(text=text[-60:]):
+                listed = [(f.kind, f.line) for f in check(parse_module(text)) if f.kind == "ASSERTION_FAILED"]
+                with mock.patch("pdl.checks.SYSTEM_LIMIT", 0):
+                    solved = [(f.kind, f.line) for f in check(parse_module(text)) if f.kind == "ASSERTION_FAILED"]
+                self.assertEqual(solved, listed)
+
+    def test_the_document_names_the_parameter_by_its_set(self):
+        guarded = CAUSES.replace(RECORD, "    Report = Open & c = Blur => this.cause' = c\n    Report = Open & c != Blur => this.cause' = none\n    else reject\n")
+        module = parse_module(guarded + CAUSES_TEXT)
+        korean = render(module, check(module))
+        self.assertIn("- 사건 '원인 기록'의 입력: 원인(없음 포함)\n", korean)
+        self.assertIn("- '열림' 상태에서 고른 원인이 '흐림'일 때 '원인 기록'이 일어나면 '열림' 상태가 된다. (주체: 정답 편집 권한을 가진 계정) (값 변경: 원인 = 고른 원인)\n", korean)
+        self.assertIn("- '열림' 상태에서 고른 원인이 '흐림'이 아닐 때 '원인 기록'이 일어나면 '열림' 상태가 된다. (주체: 정답 편집 권한을 가진 계정) (값 변경: 원인 = none)\n", korean)
+        english = render(module, check(module), "en")
+        self.assertIn("- Input of RecordCause: Cause (or none)\n", english)
+        self.assertIn("- In Open when the chosen Cause is Blur, RecordCause moves to Open. (actor: anyone holding EditGroundTruth) (sets: Cause = the chosen Cause)\n", english)
+        plain = parse_module(CAUSES + CAUSES_TEXT)
+        self.assertEqual(render(plain, check(plain)).count("고른 원인"), 1)
+        request = CAUSES.replace(RECORD, "    else reject\n") + "event Mark(c in Cause) @EditGroundTruth {\n    c in {Blur, Glare} => OcrReportPhoto1.cause' = c\n    else reject\n}\n"
+        module = parse_module(request + CAUSES_TEXT.replace("}\n", '    Mark "표시"\n}\n'))
+        korean = render(module, check(module))
+        self.assertIn("### 표시\n\n- 사건 '표시'의 입력: 원인\n- 고른 원인이 '흐림' 또는 '반사'일 때 다음을 변경한다: OcrReportPhoto1.cause = 고른 원인. (주체: 정답 편집 권한을 가진 계정)\n", korean)
+        english = render(module, check(module), "en")
+        self.assertIn("### Mark\n\n- Input of Mark: Cause\n- When the chosen Cause is one of Blur, Glare, Mark changes OcrReportPhoto1.cause = the chosen Cause.", english)
+        run = parse_module(CAUSES + CAUSES_TEXT + "run r: Report = Open -> RecordCause(Glare), Close -> Report = Closed\n")
+        self.assertIn("- 사건 순서: 원인 기록(반사), 닫기\n", render(run, check(run)))
+
+    def test_the_module_is_written_back(self):
+        runs = (
+            "run r: Report = Open -> RecordCause(Glare), Close -> Report = Closed\n"
+            "run s: Report = Open -> Report.RecordCause(none), Report.Close -> Report = Closed\n"
+        )
+        request = "event Mark(c in Cause, d in Cause?) @EditGroundTruth {\n    c = Blur => reject\n    else accept\n}\n"
+        text = CAUSES.replace("of OcrReportPhoto :", ":").replace("this.cause", "OcrReportPhoto1.cause") + request + runs
+        printed = to_text(parse_module(text))
+        for part in (
+            "Report.RecordCause(c in Cause?) @EditGroundTruth {\n    Report = Open => OcrReportPhoto1.cause' = c\n    else reject\n}\n",
+            "event Mark(c in Cause, d in Cause?) @EditGroundTruth {\n    c = Blur => reject\n    else accept\n}\n",
+            "run r: Report = Open -> RecordCause(Glare), Close -> Report = Closed\n",
+            "run s: Report = Open -> Report.RecordCause(none), Report.Close -> Report = Closed\n",
+        ):
+            self.assertIn(part, printed)
+        self.assertEqual(to_text(parse_module(printed)), printed)
+        self.assertEqual(check(parse_module(printed)), check(parse_module(text)))
+
+    def test_an_imported_event_with_parameters_takes_part_in_the_exploration(self):
+        main = 'module main\nimport "base.pdl"\nprop glare: reachable all p in OcrReportPhoto: p.cause = Glare & p.Report = Open\n'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "base.pdl").write_text(CAUSES.replace("module photos", "module base"), encoding="utf-8")
+            self.assertEqual(check(parse_module(main, root / "main.pdl")), [])
+            run = "run r: Report = Open -> RecordCause(Glare), Close -> Report = Closed\n"
+            self.assertEqual(check(parse_module(main + run, root / "main.pdl")), [])
+            (root / "base.pdl").write_text(CAUSES.replace("module photos", "module base").replace("this.cause' = c", "this.cause' = Blur"), encoding="utf-8")
+            self.assertEqual([f.kind for f in check(parse_module(main, root / "main.pdl"))], ["ASSERTION_FAILED"])
+            # The parameter of the first file shares its name with the machine of the second, which nothing in main reads.
+            gate = "module gate\nactor Keeper\nGate : {Closed, Open} init Closed cyclic\nGate.Turn @Keeper {\n    Gate = Closed => Gate' = Open\n    else reject\n}\n"
+            (root / "gate.pdl").write_text(gate, encoding="utf-8")
+            named = CAUSES.replace("module photos", "module base").replace("(c in Cause?)", "(Gate in Cause?)")
+            named = named.replace("Report = Open => this.cause' = c", "Report = Open & Gate != Blur => this.cause' = Gate")
+            (root / "base.pdl").write_text(named, encoding="utf-8")
+            both = main.replace('import "base.pdl"\n', 'import "base.pdl"\nimport "gate.pdl"\n')
+            kept = without_unread_imports(parse_module(both, root / "main.pdl"))
+            self.assertEqual([machine.name for machine in kept.machines], ["Report"])
+            self.assertEqual(check(parse_module(both, root / "main.pdl")), [])
+
+    def test_the_example_of_the_reference_builds_clean(self):
+        from pdl.reference import reference
+
+        section = reference().split("## Machines and transition relations", 1)[1].split("## Instances and paths", 1)[0]
+        example = next(block for block in section.split("```")[1::2] if "RecordCause" in block)
+        context = "module m\npermission EditGroundTruth\nactor Worker grants EditGroundTruth\n"
+        closing = "Report.Close @EditGroundTruth {\n    Report = Open => Report' = Closed\n    else reject\n}\n"
+        self.assertEqual(check(parse_module(context + example + closing)), [])
+
+    def test_the_plan_compares_the_parameters_of_a_machine(self):
+        plain = CAUSES.replace("(c in Cause?)", "").replace("this.cause' = c", "this.cause' = Blur")
+        modules = [(Path("a.pdl"), parse_module(CAUSES)), (Path("b.pdl"), parse_module(plain.replace("module photos", "module other")))]
+        self.assertEqual(
+            [(f.kind, f.message) for f in compare(modules) if f.blocking],
+            [("INCONSISTENT", "machine Report differs from a.pdl:10: event parameters differ")],
+        )
+        self.assertEqual(compare([(Path("a.pdl"), parse_module(CAUSES)), (Path("b.pdl"), parse_module(CAUSES.replace("module photos", "module other")))]), [])
+        design = "design d\nscreen S @EditGroundTruth {\ntriggers Report.RecordCause, Report.Close\n}\n"
+        parsed = syntax.parse(design)
+        assert isinstance(parsed, Design)
+        self.assertEqual(compare([(Path("a.pdl"), parse_module(CAUSES))], [(Path("d.pdl"), parsed)]), [])
+
+
 if __name__ == "__main__":
     unittest.main()
