@@ -2,7 +2,17 @@
 
 from itertools import product
 
-from .checks import Finding, Index, achieved, base_type, guard_enums, row_entities, rule_matches, triple_outcomes
+from .checks import (
+    Finding,
+    Index,
+    achieved,
+    base_type,
+    guard_enums,
+    row_entities,
+    rule_matches,
+    triple_outcomes,
+    without_unread_imports,
+)
 from .ground import expand
 from .model import (
     TIME_ACTOR,
@@ -288,6 +298,8 @@ def render_holders(module: Module, labels: dict[str, str], names: Names, languag
             lines.append(f"  - {labels['why']}: {permission.why}")
         places = []
         for machine in module.machines:
+            if module.imported(machine.line):
+                continue
             for event in machine.events:
                 if any(event == t.event and permission.name in t.actors for t in machine.transitions):
                     event_label = machine.event_labels.get(event) or event
@@ -459,6 +471,8 @@ def render_machines(
         return f"{names.field(machine.entity, attribute)} = {names.value(kind, value)}"
 
     for machine in module.machines:
+        if module.imported(machine.line):
+            continue
         title = machine.label if language == "ko" and machine.label else machine.name
         lines += [f"## {labels['machines']}: {title}", ""]
         if machine.why:
@@ -650,6 +664,7 @@ def render_design(design: Design, plan: Plan, findings: list[Finding], language:
 
 def render(module: Module, findings: list[Finding], language: str = "ko", draft: bool = False) -> str:
     labels = LABELS[language]
+    module = without_unread_imports(module)
     expanded, _ = expand(module)
     index = Index(expanded)
     names = Names(module, language)
@@ -718,8 +733,9 @@ def render(module: Module, findings: list[Finding], language: str = "ko", draft:
         for _, machine, event, assumes in module.fair
         if machine in machines
     ]
+    premises = [premise for premise in module.premises if not module.imported(premise.line)]
     for key, items in (
-        ("premises", [(item.why or item.name) + assumption_text(item.assumes, module, labels) for item in module.premises]),
+        ("premises", [(item.why or item.name) + assumption_text(item.assumes, module, labels) for item in premises]),
         ("fair", fair),
         ("assertions", [(item.why or item.name) + assumption_text(item.assumes, module, labels) for item in module.assertions]),
     ):
@@ -733,7 +749,7 @@ def render(module: Module, findings: list[Finding], language: str = "ko", draft:
         ]
         + [f"- {item.name}({', '.join(item.parameters)}): `{formula_text(item.formula)}`" for item in module.predicates]
         + [f"- {item.name}({', '.join(item.parameters)}): `{item.path}`" for item in module.functions]
-        + [f"- {item.name}: `{formula_text(item.formula)}`" for item in (*module.invariants, *module.premises)]
+        + [f"- {item.name}: `{formula_text(item.formula)}`" for item in (*module.invariants, *premises)]
         + [
             f"- {item.name}: `{'' if item.mode == 'start' else item.mode + ' '}{formula_text(item.formula)}`"
             for item in module.assertions

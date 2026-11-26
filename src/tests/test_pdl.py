@@ -8,9 +8,9 @@ from unittest import mock
 
 import z3
 
-from pdl.checks import check, compile_text, kind_level
+from pdl.checks import check, check_design, compile_text, kind_level, without_unread_imports
 from pdl.cli import check_consistency, main
-from pdl.project import beside, compare
+from pdl.project import beside, compare, load
 from pdl.render import render, render_design
 from pdl import syntax
 from pdl.format import to_text
@@ -2731,6 +2731,242 @@ class LevelTest(unittest.TestCase):
                 main(["check", str(source), "--format", "json"])
             records = json.loads(printed.getvalue())
             self.assertEqual([(r["kind"], r["level"], r["blocking"]) for r in records], [("UNHANDLED", "logical", True), ("UNVERIFIED", "confirmed", False)])
+
+
+LABELS = (
+    "module labels\n\nactor Labeler\n"
+    "Label : {Pending, Reviewed} init Pending final {Reviewed}\n"
+    "Label.Review @Labeler {\nLabel = Pending => Label' = Reviewed\nelse ignore\n}\n"
+    'text {\nLabel "라벨"\nLabel.Reviewed "검수됨"\n}\n'
+)
+AUDIT = (
+    'module audit\nimport "labels.pdl"\nactor Auditor\n'
+    "Audit : {Open, Passed} init Open final {Passed}\n"
+    "Audit.Pass @Auditor {\nAudit = Open & Label = Reviewed => Audit' = Passed\nelse reject\n}\n"
+)
+POSE_LABELS = (
+    "module pose_labels\nactor Labeler, Reviewer\nPhoto key (id) passive {\nid: Text\n}\nscope Photo 2\n"
+    "PoseLabeling of Photo : {Pending, Labeled, Reviewed} init Pending final {Reviewed}\n"
+    "PoseLabeling.Label @Labeler {\nPoseLabeling = Pending => PoseLabeling' = Labeled\nelse ignore\n}\n"
+    "PoseLabeling.Review @Reviewer {\nPoseLabeling = Labeled => PoseLabeling' = Reviewed\nelse ignore\n}\n"
+)
+POSE_AUDIT = (
+    'module pose_audit\nimport "pose_labels.pdl"\nactor Auditor\n'
+    "Audit of Photo : {Open, Passed} init Open final {Passed}\n"
+    "Audit.Pass @Auditor {\nAudit = Open & this.PoseLabeling = Reviewed => Audit' = Passed\nelse reject\n}\n"
+)
+
+
+class ImportedMachineTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def parse(self, text: str, **files: str) -> Module:
+        for name, content in files.items():
+            (self.root / f"{name}.pdl").write_text(content, encoding="utf-8")
+        return parse_module(text, self.root / "main.pdl")
+
+    def findings(self, text: str, **files: str) -> list[tuple[str, tuple[str, ...]]]:
+        return [(f.kind, f.subject) for f in check(self.parse(text, **files))]
+
+    def test_a_guard_reads_an_imported_machine_and_the_module_builds_clean(self):
+        self.assertEqual(self.findings(AUDIT, labels=LABELS), [])
+        run = "run both: Label = Pending & Audit = Open -> Label.Review, Audit.Pass -> Label = Reviewed & Audit = Passed\n"
+        self.assertEqual(self.findings(AUDIT + run + "fair Label.Review\n", labels=LABELS), [])
+        self.assertEqual(self.findings(AUDIT.replace("Label = Reviewed", "Label = Done"), labels=LABELS)[0][0], "UNDEFINED")
+
+    def test_an_invariant_over_an_instance_of_an_imported_machine_is_checked(self):
+        holds = "inv passed_is_reviewed: all p in Photo: p.Audit = Passed => p.PoseLabeling = Reviewed\n"
+        self.assertEqual(self.findings(POSE_AUDIT + holds, pose_labels=POSE_LABELS), [])
+        fails = "inv passed_is_labeled: all p in Photo: p.Audit = Passed => p.PoseLabeling = Labeled\n"
+        findings = check(self.parse(POSE_AUDIT + fails, pose_labels=POSE_LABELS))
+        self.assertEqual([(f.kind, f.path, f.line) for f in findings], [("INVARIANT_VIOLATED", None, 9)])
+        self.assertIsNotNone(findings[0].witness)
+        self.assertEqual(
+            findings[0].witness.path if findings[0].witness else [],
+            ["Photo1.PoseLabeling: Label", "Photo1.PoseLabeling: Review", "Photo1.Audit: Pass"],
+        )
+
+    def test_an_imported_guard_reads_the_fields_of_its_instance(self):
+        fielded = POSE_LABELS.replace("id: Text\n", "id: Text\nkind: Kind fixed\n")
+        fielded = fielded.replace("scope Photo", "Kind : {Portrait, Group}\nscope Photo")
+        guarded = fielded.replace("PoseLabeling = Labeled =>", "PoseLabeling = Labeled & this.kind = Portrait =>")
+        portrait = "inv portrait_only: all p in Photo: p.Audit = Passed => p.kind = Portrait\n"
+        self.assertEqual(self.findings(POSE_AUDIT + portrait, pose_labels=guarded), [("TRAP", ("Photo1.Audit", "Open"))])
+        self.assertEqual({f.kind for f in check(parse_module(guarded))}, {"TRAP"})
+        self.assertEqual([kind for kind, _ in self.findings(POSE_AUDIT + portrait, pose_labels=fielded)], ["INVARIANT_VIOLATED"])
+
+    def test_a_state_guarded_by_a_state_the_imported_machine_never_reaches_is_unreachable(self):
+        labels = LABELS.replace("{Pending, Reviewed} init Pending final {Reviewed}", "{Pending, Reviewed, Gone} init Pending final {Reviewed, Gone}")
+        audit = AUDIT.replace("Label = Reviewed", "Label = Gone")
+        self.assertEqual(self.findings(audit, labels=labels), [("UNREACHABLE", ("Audit", "Passed"))])
+        self.assertEqual([f.kind for f in check(parse_module(labels))], ["UNREACHABLE"])
+
+    def test_the_holes_of_an_imported_machine_stay_with_the_file_that_declares_it(self):
+        labels = LABELS.replace("Label.Review @Labeler", "Label.Review").replace("{Pending, Reviewed}", "{Pending, Reviewed, Lost}")
+        labels = labels.replace("else ignore", "else ignore assuming open_rule")
+        labels += 'unknown value open_rule { provisional "1" source "s" }\nLabel.Tries : 0..1\n'
+        labels += "Label.Retry @Labeler {\nLabel = Pending => Tries' = Tries + 1\nLabel = Lost & this.flag = On => ignore\n}\n"
+        self.assertEqual(self.findings(AUDIT, labels=labels), [])
+        own = Counter(f.kind for f in check(parse_module(labels)))
+        self.assertEqual(own, Counter({"OWNERLESS": 1, "UNREACHABLE": 1, "TRAP": 1, "UNDEFINED": 1, "OVERFLOW": 1, "UNVERIFIED": 1}))
+
+    def test_an_imported_machine_that_nothing_reads_changes_nothing(self):
+        common = "module common\nS : {On, Off}\nactor X\n"
+        noisy = common + "const n : 1..3\nNoise : {A, B} init A cyclic\nNoise.C : 0..n\nNoise.Go {\nNoise = A => Noise' = B\n}\n"
+        text = 'module m\nimport "common.pdl"\naction Do\nR {}\npermit X Do R: S = On\n'
+        plain = check(self.parse(text, common=common))
+        module = self.parse(text, common=noisy)
+        self.assertEqual([(f.kind, f.message) for f in check(module)], [(f.kind, f.message) for f in plain])
+        self.assertEqual([f.kind for f in plain], ["UNCOVERED"])
+        pruned = without_unread_imports(module)
+        self.assertEqual((pruned.machines, pruned.constants), ([], []))
+        self.assertEqual([machine.name for machine in module.machines], ["Noise"])
+
+    def test_a_module_cannot_change_an_imported_machine(self):
+        (self.root / "labels.pdl").write_text(LABELS, encoding="utf-8")
+        for statement in ("Label.Review @Auditor {\nLabel = Pending => ignore\n}\n", "Label.Drop @Auditor {\n}\n", "Label.Tries : 0..2\n"):
+            with self.subTest(statement=statement), self.assertRaises(PdlSyntaxError) as raised:
+                self.parse(AUDIT + statement)
+            self.assertIn("because the machine is imported and a module changes only the machines it declares", raised.exception.message)
+            self.assertEqual(raised.exception.line, 9)
+        with self.assertRaises(PdlSyntaxError) as raised:
+            self.parse(AUDIT + "Missing.Tries : 0..2\n")
+        self.assertEqual(raised.exception.message, "counter Tries is declared before its machine Missing")
+
+    def test_a_machine_name_shared_with_an_imported_file_is_a_duplicate(self):
+        findings = check(self.parse(AUDIT + "Label : {X} init X final {X}\n", labels=LABELS))
+        self.assertEqual([f.kind for f in findings if f.kind == "DUPLICATE"], ["DUPLICATE"])
+        self.assertIn("(line 9 and line 4 of labels.pdl)", findings[0].message)
+        self.assertIn("UNDEFINED", [f.kind for f in findings], "the guard reads the machine that the module declares")
+
+    def test_the_scope_of_the_importing_module_wins(self):
+        fails = "inv passed_is_labeled: all p in Photo: p.Audit = Passed => p.PoseLabeling = Labeled\n"
+        imported = check(self.parse(POSE_AUDIT + fails, pose_labels=POSE_LABELS))
+        self.assertIn("Photo2.PoseLabeling=Pending", imported[0].message)
+        own = self.parse(POSE_AUDIT + "scope Photo 1\n" + fails)
+        self.assertEqual((own.scopes, own.scope_lines), ({"Photo": 1}, {"Photo": 9}))
+        self.assertNotIn("Photo2", check(own)[0].message)
+
+    def test_a_constant_that_an_imported_guard_reads_arrives(self):
+        limits = LOGIN.replace("module m", "module limits")
+        module = self.parse('module m\nimport "limits.pdl"\nprop locks: reachable Login = Locked\n', limits=limits)
+        self.assertEqual(check(module), [])
+        self.assertEqual([constant.name for constant in without_unread_imports(module).constants], ["limit"])
+
+    def test_a_named_condition_of_an_imported_guard_is_expanded_where_it_is_declared(self):
+        labels = LABELS.replace("Label.Review @", "pred open(): Label = Pending\nLabel.Review @").replace("Label = Pending =>", "open() =>")
+        self.assertEqual(self.findings(AUDIT, labels=labels), [])
+        with self.assertRaises(PdlSyntaxError):
+            self.parse(AUDIT + "prop p: always open() | Label = Reviewed\n")
+
+    def test_a_file_imported_through_two_paths_brings_its_machine_once(self):
+        (self.root / "labels.pdl").write_text(LABELS, encoding="utf-8")
+        (self.root / "b.pdl").write_text('module b\nimport "labels.pdl"\n', encoding="utf-8")
+        (self.root / "c.pdl").write_text('module c\nimport "labels.pdl"\n', encoding="utf-8")
+        module = self.parse(AUDIT.replace('import "labels.pdl"', 'import "b.pdl"\nimport "c.pdl"'))
+        self.assertEqual([machine.name for machine in module.machines], ["Audit", "Label"])
+        self.assertEqual(check(module), [])
+
+    def test_labels_of_an_imported_machine_survive_and_the_importing_module_can_replace_them(self):
+        module = self.parse(AUDIT, labels=LABELS)
+        imported = module.machines[1]
+        self.assertEqual((imported.label, imported.state_labels), ("라벨", {"Reviewed": "검수됨"}))
+        relabeled = self.parse(AUDIT + 'text {\nLabel "검수 라벨"\nLabel.Review "검수"\n}\n')
+        imported = relabeled.machines[1]
+        self.assertEqual((imported.label, imported.event_labels), ("검수 라벨", {"Review": "검수"}))
+
+    def test_the_document_leaves_out_the_imported_machine_and_shows_its_labels(self):
+        module = self.parse(AUDIT, labels=LABELS)
+        document = render(module, check(module))
+        self.assertIn("## 업무 흐름: Audit", document)
+        self.assertNotIn("업무 흐름: 라벨", document)
+        self.assertNotIn("Pending --> Reviewed", document)
+        self.assertIn("라벨이 '검수됨'일 때 'Pass'가 일어나면", document)
+
+    def test_the_assumptions_of_a_file_apply_once_one_of_its_machines_is_included(self):
+        mode = LABELS.replace("actor Labeler\n", "actor Labeler\nMode : {Fast, Slow}\n").replace("Label = Pending =>", "Label = Pending & Mode = Fast =>")
+        fast = "inv passed_is_fast: Audit = Passed => Mode = Fast\n"
+        self.assertEqual(self.findings(AUDIT + fast, labels=mode), [("INVARIANT_VIOLATED", ("passed_is_fast",))])
+        assumed = mode + "assume fast_only: Mode = Fast\n"
+        module = self.parse(AUDIT + fast, labels=assumed)
+        self.assertEqual(check(module), [])
+        self.assertEqual([premise.name for premise in without_unread_imports(module).premises], ["fast_only"])
+        document = render(module, check(module))
+        self.assertNotIn("fast_only", document)
+        self.assertNotIn("## 전제", document)
+
+    def test_an_imported_assumption_brings_the_machines_it_reads(self):
+        lock = "Lock : {Off, On} init Off cyclic\nLock.Toggle @Labeler {\nLock = Off => Lock' = On\nLock = On => Lock' = Off\n}\n"
+        labels = LABELS + lock + "assume locked_review: Label = Reviewed => Lock = On\n"
+        module = self.parse(AUDIT, labels=labels)
+        pruned = without_unread_imports(module)
+        self.assertEqual(([machine.name for machine in pruned.machines], [p.name for p in pruned.premises]), (["Audit", "Label", "Lock"], ["locked_review"]))
+        self.assertEqual(check(module), [])
+
+    def test_the_assumptions_of_a_file_whose_machines_nothing_reads_stay_out(self):
+        mode = LABELS.replace("actor Labeler\n", "actor Labeler\nMode : {Fast, Slow}\n") + "assume fast_only: Mode = Fast\n"
+        audit = AUDIT.replace("Audit = Open & Label = Reviewed", "Audit = Open") + "inv passed_is_fast: Audit = Passed => Mode = Fast\n"
+        module = self.parse(audit, labels=mode)
+        self.assertEqual([(f.kind, f.subject) for f in check(module)], [("INVARIANT_VIOLATED", ("passed_is_fast",))])
+        self.assertEqual(without_unread_imports(module).premises, [])
+
+    def test_a_hole_in_an_imported_assumption_stays_with_its_file(self):
+        mode = LABELS.replace("actor Labeler\n", "actor Labeler\nMode : {Fast, Slow}\n")
+        mode += 'unknown value fast_rule { provisional "1" source "s" }\n'
+        for hole in ("assume broken: Mode = Medium\n", "assume fast: Mode = Fast\nassume slow: Mode = Slow\n", "assume fast: Mode = Fast assuming fast_rule\n"):
+            with self.subTest(hole=hole):
+                self.assertNotEqual(check(parse_module(mode + hole)), [])
+                self.assertEqual(self.findings(AUDIT, labels=mode + hole), [])
+        clash = check(self.parse(AUDIT + "assume slow: Mode = Slow\n", labels=mode + "assume fast: Mode = Fast\n"))
+        self.assertEqual([(f.kind, f.path, f.line) for f in clash], [("CONTRADICTION", None, 9)])
+
+    def test_assumptions_of_two_imported_files_that_clash_are_reported_at_the_import(self):
+        (self.root / "common.pdl").write_text("module common\nMode : {Fast, Slow}\n", encoding="utf-8")
+        flow = 'module %s\nimport "common.pdl"\nactor P%s\n%s : {X, Y} init X final {Y}\n%s.Go @P%s {\n%s = X => %s\' = Y\nelse ignore\n}\nassume %s: Mode = %s\n'
+        first = flow % ("a", "a", "A", "A", "a", "A", "A", "a_fast", "Fast")
+        second = flow % ("b", "b", "B", "B", "b", "B", "B", "b_slow", "Slow")
+        main = (
+            'module m\nimport "a.pdl"\nimport "b.pdl"\nactor Q\nM : {Open, Done} init Open final {Done}\n'
+            "M.Finish @Q {\nM = Open & A = Y & B = Y => M' = Done\nelse reject\n}\n"
+        )
+        findings = check(self.parse(main, a=first, b=second))
+        self.assertEqual([(f.kind, f.path, f.line, f.blocking) for f in findings], [("CONTRADICTION", None, 2, True)])
+        self.assertEqual(findings[0].message, "the assumptions of a.pdl and b.pdl that the imported machines bring cannot hold together")
+        self.assertEqual([check(parse_module(text, self.root / f"{name}.pdl")) for name, text in (("a", first), ("b", second))], [[], []])
+
+    def test_an_assumption_name_shared_with_an_imported_file_is_a_duplicate(self):
+        mode = LABELS.replace("actor Labeler\n", "actor Labeler\nMode : {Fast, Slow}\n") + "assume fast: Mode = Fast\n"
+        findings = check(self.parse(AUDIT + "assume fast: Mode = Fast\n", labels=mode))
+        self.assertEqual([f.kind for f in findings], ["DUPLICATE"])
+        self.assertIn("(line 9 and line 14 of labels.pdl)", findings[0].message)
+
+    def test_a_flattened_module_prints_the_imported_machine_and_reads_back(self):
+        module = self.parse(AUDIT, labels=LABELS)
+        printed = to_text(module, imports=False)
+        self.assertIn("Label : {Pending, Reviewed} init Pending final {Reviewed}\nLabel.Review @Labeler {", printed)
+        self.assertEqual(to_text(parse_module(printed)), printed)
+
+    def test_the_plan_compares_an_imported_machine_with_its_declaration(self):
+        labels = LABELS.replace("actor Labeler", "permission ReviewLabel\nactor Labeler grants ReviewLabel")
+        labels = labels.replace("Label.Review @Labeler", "Label.Review @ReviewLabel")
+        self.parse(AUDIT, labels=labels)
+        (self.root / "main.pdl").write_text(AUDIT, encoding="utf-8")
+        plan = load(sorted(self.root.glob("*.pdl")))
+        self.assertEqual(compare(plan.modules), [])
+        design = self.root / "d.pdl"
+        design.write_text("design d\nscreen S @Labeler {\nshows Label\n}\n", encoding="utf-8")
+        plan = load(sorted(self.root.glob("*.pdl")))
+        untriggered = [(f.kind, f.path.name, f.line) for f in compare(plan.modules, plan.designs)]
+        self.assertEqual(untriggered, [("UNTRIGGERED", "labels.pdl", 7)])
+        design.write_text("design d\nscreen S @Labeler {\ntriggers Label.Review\n}\n", encoding="utf-8")
+        plan = load(sorted(self.root.glob("*.pdl")))
+        self.assertEqual(compare(plan.modules, plan.designs), [])
+        parsed = plan.designs[0][1]
+        self.assertEqual(check_design(parsed, beside(design)), [])
+        self.assertIn("| 라벨의 'Review' | labels |", render_design(parsed, beside(design), []))
 
 
 if __name__ == "__main__":

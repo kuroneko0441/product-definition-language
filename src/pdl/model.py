@@ -383,3 +383,6 @@ class Module:
             if line > offset:
                 return path, line - offset
         return None, line
+
+    def imported(self, line: int) -> bool:
+        return self.locate(line)[0] is not None

@@ -3,12 +3,12 @@
 import operator
 from collections import deque
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import product
 from pathlib import Path
 from typing import assert_never
 
-from .ground import expand
+from .ground import expand, quantifiers, terms
 from .kernel import Action, Assign, Increase, Update
 from .solver import Block, TransitionSystem, Undecided, conflicting_laws, find_world
 from .project import Plan, beside, referenced_unknowns, statement_assumptions, union, unverified
@@ -35,6 +35,7 @@ from .model import (
     Module,
     Not,
     Or,
+    Premise,
     Reference,
     Rule,
     Scenario,
@@ -413,10 +414,102 @@ def check_design(design: Design, plan: Plan, require: str = DEFAULT_LEVEL) -> li
     return settle(findings, require)
 
 
+def formula_names(formulas: list[Formula]) -> set[str]:
+    names = {part for formula in formulas for term in terms(formula) for part in term.split(".")}
+    return names | {found.enum for formula in formulas for found in quantifiers(formula)}
+
+
+def machine_names(machine: Machine) -> set[str]:
+    conditions = [condition for item in (*machine.transitions, *machine.handlings) for condition in item.conditions]
+    return formula_names(conditions) | set(machine.counter_bounds.values())
+
+
+def module_names(module: Module, machines: list[Machine]) -> set[str]:
+    formulas = [condition for rule in module.rules for condition in rule.conditions]
+    formulas += [item.formula for item in (*module.invariants, *module.premises, *module.assertions) if not module.imported(item.line)]
+    formulas += [condition for scenario in module.scenarios for condition in scenario.given]
+    names = formula_names(formulas).union(*(machine_names(machine) for machine in machines))
+    names |= {scenario.machine for scenario in module.scenarios} | {machine for _, machine, _, _ in module.fair}
+    for scenario in module.joint_scenarios:
+        names |= {*scenario.start, *scenario.expect, *(machine for machine, _ in scenario.events)}
+    paths = [item for screen in module.screens for item in screen.shows]
+    paths += [path for derivation in module.derivations for path in (derivation.source, *derivation.sources)]
+    return names | {part for path in paths for part in path.split(".")}
+
+
+def without_unread_imports(module: Module) -> Module:
+    """Returns the module with only the imported machines and constants that it reads and the assumptions of their files."""
+    own = [machine for machine in module.machines if not module.imported(machine.line)]
+    taken = {machine.name for machine in own}
+    candidates = []
+    for machine in module.machines:
+        if machine.name not in taken:
+            taken.add(machine.name)
+            candidates.append(machine)
+    names = module_names(module, own)
+    kept: set[int] = set()
+    files: set[Path | None] = {None}
+    while added := [
+        machine
+        for machine in candidates
+        if id(machine) not in kept and (machine.name in names or names & machine.counters.keys())
+    ]:
+        kept |= {id(machine) for machine in added}
+        names = names.union(*(machine_names(machine) for machine in added))
+        joined = {module.locate(machine.line)[0] for machine in added} - files
+        files |= joined
+        # An assumption of a file whose machine joins the checks reads names that join them too.
+        names |= formula_names([premise.formula for premise in module.premises if module.locate(premise.line)[0] in joined])
+    machines = [machine for machine in module.machines if not module.imported(machine.line) or id(machine) in kept]
+    constants = [constant for constant in module.constants if not module.imported(constant.line) or constant.name in names]
+    premises = [premise for premise in module.premises if module.locate(premise.line)[0] in files]
+    return replace(module, machines=machines, constants=constants, premises=premises)
+
+
+def premise_holes(module: Module, premises: list[Premise]) -> list[Finding]:
+    alone = replace(module, invariants=[], premises=premises)
+    return check_invariants(alone, Index(alone))
+
+
+def listed(names: list[str]) -> str:
+    return " and ".join(names) if len(names) < 3 else f"{', '.join(names[:-1])}, and {names[-1]}"
+
+
+def sound_imported_premises(module: Module) -> tuple[Module, list[Finding]]:
+    """Returns the module without the imported assumptions that cannot hold, and the finding of a clash between files."""
+    files: dict[Path, list[Premise]] = {}
+    for premise in module.premises:
+        path = module.locate(premise.line)[0]
+        if premise.name and path is not None:
+            files.setdefault(path, []).append(premise)
+    if not files:
+        return module, []
+    # The file that declares an assumption with a hole reports it, so the importing module checks without that file's assumptions.
+    sound = {path: premises for path, premises in files.items() if not premise_holes(module, premises)}
+    together = [premise for premises in sound.values() for premise in premises]
+    findings = []
+    if len(sound) > 1 and any(finding.kind == "CONTRADICTION" for finding in premise_holes(module, together)):
+        names = [path.name for path in sound]
+        message = f"the assumptions of {listed(names)} that the imported machines bring cannot hold together"
+        findings.append(Finding("CONTRADICTION", message, module.imports[0][0], subject=tuple(names)))
+        together = []
+    kept = {id(premise) for premise in together}
+    premises = [premise for premise in module.premises if not premise.name or not module.imported(premise.line) or id(premise) in kept]
+    return replace(module, premises=premises), findings
+
+
 def check(module: Module, require: str = DEFAULT_LEVEL) -> list[Finding]:
-    module, problems = expand(module)
+    module, problems = expand(without_unread_imports(module))
+    module, findings = sound_imported_premises(module)
     index = Index(module)
-    findings = [Finding(kind, message, line, subject=subject) for kind, message, line, subject in problems]
+    # A problem on an imported line concerns an imported machine, scope, or assumption, which the module that declares it reports.
+    findings += [
+        Finding(kind, message, line, subject=subject)
+        for kind, message, line, subject in problems
+        if not module.imported(line)
+    ]
+    # A finding on the line of an imported assumption is a hole of that assumption, except for a name that two files define.
+    assumed = {premise.line for premise in module.premises if premise.name and module.imported(premise.line)}
     for step in (
         check_definitions,
         check_entities,
@@ -435,7 +528,8 @@ def check(module: Module, require: str = DEFAULT_LEVEL) -> list[Finding]:
         check_laws,
         check_unknowns,
     ):
-        findings.extend(step(module, index))
+        found = step(module, index)
+        findings.extend(found if step is check_definitions else [finding for finding in found if finding.line not in assumed])
     for finding in findings:
         finding.path, finding.line = module.locate(finding.line)
     return settle(findings, require)
@@ -1422,7 +1516,7 @@ def check_system(module: Module, index: Index) -> list[Finding]:
             for transition in machine.transitions:
                 forward.setdefault(transition.source, set()).add(transition.target)
             for state in machine.states:
-                if machine.replica or state not in reachable_from(machine.initial, forward):
+                if machine.replica or module.imported(machine.line) or state not in reachable_from(machine.initial, forward):
                     continue
                 if index.symbolic.reach(([], [Atom(machine.name, "=", state)])) is False:
                     result.append(
@@ -1471,7 +1565,7 @@ def check_system(module: Module, index: Index) -> list[Finding]:
             after, overflowing = action.apply(assignment)
             for counter in overflowing:
                 key = (counter, transition.line)
-                if key not in reported_overflow:
+                if key not in reported_overflow and not module.imported(transition.line):
                     reported_overflow.add(key)
                     findings.append(
                         Finding(
@@ -1525,7 +1619,7 @@ def check_system(module: Module, index: Index) -> list[Finding]:
                 if len(seen) > SYSTEM_LIMIT:
                     return findings + solved()
     for number, machine in enumerate(machines):
-        if machine.replica:
+        if machine.replica or module.imported(machine.line):
             continue
         forward: dict[str, set[str]] = {}
         backward: dict[str, set[str]] = {}
@@ -1839,7 +1933,7 @@ def check_assertions(module: Module, index: Index) -> list[Finding]:
 def check_machines(module: Module, index: Index) -> list[Finding]:
     findings = []
     for machine in module.machines:
-        if not machine.replica:
+        if not machine.replica and not module.imported(machine.line):
             findings.extend(check_machine(machine, index))
             findings.extend(shared_stored_texts(machine.name, "states", machine.state_stored, machine.line))
     return findings

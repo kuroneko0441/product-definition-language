@@ -47,13 +47,21 @@ const limit : 1..5 assuming limit_decided
 
 The declarations mean:
 
-- `import` merges the enums, entities, terms, declarations, and unknowns of another file, resolved relative to the importing file. A cycle, a missing file, or a file that is not readable UTF-8 text is a syntax error.
+- `import` merges the enums, entities, terms, declarations, unknowns, constants, scopes, machines, and `assume` statements of another file, resolved relative to the importing file. A cycle, a missing file, or a file that is not readable UTF-8 text is a syntax error.
 - `term` names a concept that the plan uses without modeling it.
 - `<Name> : {…}` declares an enum, which is a closed set of at least one value and a variable that holds one of them.
 - `<Name> { … }` declares an entity with typed fields, an optional `key`, and a `passive` flag. The flag takes the entity out of the permission rules, so the coverage check does not require a rule for it.
 - A field type is a built-in type (`Text`, `Int`, `Bool`, `Timestamp`, `Decimal`, `Money`, `Duration`, `Day`, `Week`, `Month`), an enum, or an entity, with `?` for optional and `list` for several.
 - `scope <Entity> <n>` creates exactly `n` instances named `<Entity>1` to `<Entity>n`, and `n` is at least 1 and at most 6.
 - `const <name> : <low>..<high>` declares a number that the plan has not fixed. The checker verifies the plan for every value in the range, and `assuming` ties the constant to the unknown that it stands for.
+
+An imported machine keeps the states, events, clauses, counters, and display text that its file gives it, and the importing module reads it like its own machine:
+
+- An imported machine is read-only. An event block or a counter declaration for it in the importing module is a syntax error, while a run may replay its events and a `fair` statement may name one.
+- The checks of a module include an imported machine when a formula, a run, a `fair` statement, or a computed value of the module names the machine or one of its counters, or when the guard of another included imported machine or an included imported `assume` reads it. They also include the imported constants that these read. The checks leave out every other imported machine and constant.
+- An included imported machine constrains the reachable states, so an invariant, a property, an unreachable state, or a trap of the importing module is checked against what the imported machine does. The findings about the imported machine itself, such as an unhandled event, an unreachable state, or an overflow of its counter, belong to the module that declares it.
+- The `assume` statements of an imported file apply to the checks of the importing module once they include a machine of that file, and their own findings belong to that file. When the assumptions of several imported files cannot hold together, the importing module reports a `CONTRADICTION` at its first `import` and checks without the imported assumptions. The invariants and properties of the imported file stay with that file.
+- The `scope` of the importing module replaces an imported `scope` of the same entity.
 
 ## Machines and transition relations
 

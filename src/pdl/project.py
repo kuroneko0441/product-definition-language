@@ -75,7 +75,9 @@ def statement_assumptions(module: Module) -> list[tuple[str, tuple[str, ...], in
         ("premise", module.premises),
         ("property", module.assertions),
     ):
-        owners += [(f"{kind} {item.name}", (item.name,), item.line, item.assumes) for item in items]
+        owners += [
+            (f"{kind} {item.name}", (item.name,), item.line, item.assumes) for item in items if not module.imported(item.line)
+        ]
     owners += [(f"law {law.identifier}", (law.identifier,), law.line, law.assumes) for law in module.laws]
     owners += [(f"fair {machine}.{event}", (machine, event), line, assumes) for line, machine, event, assumes in module.fair]
     return owners
@@ -88,6 +90,8 @@ def referenced_unknowns(module: Module) -> set[str]:
     for *_, assumes in statement_assumptions(module):
         referenced.update(assumes)
     for machine in module.machines:
+        if module.imported(machine.line):
+            continue
         for item in (*machine.transitions, *machine.handlings):
             referenced.update(item.assumes)
     return referenced
@@ -247,6 +251,8 @@ def untriggered(modules: list[tuple[Path, Module]], designs: list[tuple[Path, De
     findings: list[ProjectFinding] = []
     for path, module in modules if designs else []:
         for machine in module.machines:
+            if module.imported(machine.line):
+                continue
             for item in machine.transitions:
                 name = f"{machine.name}.{item.event}"
                 if name in triggered or not permissions.intersection(item.actors):

@@ -66,7 +66,9 @@ LINK_KINDS = ("shows", "triggers")
 UNKNOWN_POLICIES = ("structure", "value")
 UNKNOWN_ATTRIBUTES = ("label", "source", "provisional", "verified", "open")
 UNKNOWN_FLAGS = ("verified", "open")
-IMPORTED_KINDS = ("enum", "entity", "term", "actor", "action", "external", "permission", "unknown")
+IMPORTED_KINDS = (
+    "enum", "entity", "term", "actor", "action", "external", "permission", "unknown", "machine", "counter", "const", "assume",
+)
 LABELED = (TermDefinition, EnumDefinition, EntityDefinition, Declaration, Machine, Constant, Derivation, Screen)
 
 
@@ -195,6 +197,8 @@ class Parser:
                 self.shorthands.setdefault(tokens[position + 1].value, (token.value, position + 2))
         self.arguments: dict[str, str] = {}
         self.expanding: list[str] = []
+        self.declared: set[str] = set()
+        self.foreign: list[tuple[int, str, str, str]] = []
 
     def peek(self, offset: int = 0) -> Token | None:
         position = self.index + offset
@@ -516,7 +520,8 @@ class Parser:
         maximum = self.word()
         machine = next((machine for machine in module.machines if machine.name == owner), None)
         if machine is None:
-            raise PdlSyntaxError(line, f"counter {name} is declared before its machine {owner}")
+            self.foreign.append((line, f"counter {name}", owner, f"counter {name} is declared before its machine {owner}"))
+            return
         machine.counters[name] = int(maximum) if is_number(maximum) else 0
         if not is_number(maximum):
             machine.counter_bounds[name] = maximum
@@ -833,10 +838,13 @@ class Parser:
         machines = {}
         for machine in module.machines:
             machines.setdefault(machine.name, machine)
+        self.declared = set(machines)
         for block in self.blocks:
             machine = machines.get(block.machine)
             if machine is None:
-                raise PdlSyntaxError(block.line, f"machine {block.machine} of event {block.event} is not defined")
+                message = f"machine {block.machine} of event {block.event} is not defined"
+                self.foreign.append((block.line, f"event {block.event}", block.machine, message))
+                continue
             if block.event not in machine.events:
                 machine.events.append(block.event)
             for clause in block.clauses:
@@ -846,8 +854,21 @@ class Parser:
                 placed = len(machine.handlings)
                 self.place(machine, block, default)
                 self.default_handlings.setdefault(machine.name, []).extend(machine.handlings[placed:])
+        if not module.imports:
+            self.refuse_foreign(module)
         for run in self.runs:
             self.place_run(module, run)
+
+    def refuse_foreign(self, module: Module) -> None:
+        if not self.foreign:
+            return
+        line, member, owner, message = min(self.foreign)
+        if owner in {machine.name for machine in module.machines} - self.declared:
+            message = (
+                f"{member} of machine {owner} is refused, "
+                "because the machine is imported and a module changes only the machines it declares"
+            )
+        raise PdlSyntaxError(line, message)
 
     def place_texts(self, module: Module) -> None:
         machines = {}
@@ -1030,12 +1051,20 @@ def merge_imports(
         merged.add(target)
         merge_imports(imported, target, merged, [*stack, target], sources)
         if imported.imports:
+            parser.refuse_foreign(imported)
             parser.place_texts(imported)
         module.enums += imported.enums
         module.entities += imported.entities
         module.terms += imported.terms
         module.declarations += imported.declarations
         module.unknowns += imported.unknowns
+        module.machines += imported.machines
+        module.constants += imported.constants
+        module.premises += imported.premises
+        for name, count in imported.scopes.items():
+            if name not in module.scopes:
+                module.scopes[name] = count
+                module.scope_lines[name] = imported.scope_lines[name]
         module.definitions += [item for item in imported.definitions if item[0] in IMPORTED_KINDS]
 
 
@@ -1046,6 +1075,7 @@ def parse_module(text: str, source: Path | None = None) -> Module:
         resolved = source.resolve() if source is not None else None
         try:
             merge_imports(module, source, {resolved} if resolved else set(), [resolved] if resolved else [], module.sources)
+            parser.refuse_foreign(module)
             parser.place_texts(module)
         except PdlSyntaxError as error:
             path, line = module.locate(error.line)
