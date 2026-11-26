@@ -1668,6 +1668,155 @@ class SyntaxTest(unittest.TestCase):
         self.assertEqual(to_text(module), to_text(syntax.parse_module(to_text(module))))
 
 
+DOOR_ELSE = "흐름에 없는 상태의 사건은 문을 바꾸지 않는다."
+DOOR = """
+module m
+actor Clerk
+external Gateway
+action Approve
+permission EditDoor
+Door : {Closed, Opened} init Closed cyclic else ignore
+Door.Push @Clerk, EditDoor {
+    Door = Closed => Door' = Opened
+}
+Door.Shut @Gateway {
+    Door = Opened => Door' = Closed
+}
+text {
+    Door "문"
+    Door.Closed "닫힘" stored "CLOSED"
+    Door.Opened "열림" stored "OPENED"
+    Door.Push "밀기" why "손님이 들어오려고 문을 민다."
+    Door.else why "%s"
+    Clerk "직원" why "매장에서 문을 관리한다."
+    Gateway "출입 시스템" why "출입 기록을 남긴다."
+    Approve "승인" why "관리자가 출입을 허락한다."
+    EditDoor "문 관리 권한" why "문을 직접 여는 계정에 준다."
+}
+""" % DOOR_ELSE
+
+
+class TextAttributeTest(unittest.TestCase):
+    def test_events_states_declarations_and_the_machine_else_take_their_text(self):
+        module = parse_module(DOOR)
+        door = module.machines[0]
+        self.assertEqual(door.event_labels, {"Push": "밀기"})
+        self.assertEqual(door.event_notes, {"Push": "손님이 들어오려고 문을 민다."})
+        self.assertEqual(door.state_labels, {"Closed": "닫힘", "Opened": "열림"})
+        self.assertEqual(door.state_stored, {"Closed": "CLOSED", "Opened": "OPENED"})
+        self.assertEqual(
+            {declaration.name: declaration.why for declaration in module.declarations},
+            {
+                "Clerk": "매장에서 문을 관리한다.",
+                "Gateway": "출입 기록을 남긴다.",
+                "Approve": "관리자가 출입을 허락한다.",
+                "EditDoor": "문을 직접 여는 계정에 준다.",
+            },
+        )
+        self.assertEqual(
+            [(handling.event, handling.kind, handling.why) for handling in door.handlings],
+            [("Push", "ignore", DOOR_ELSE), ("Shut", "ignore", DOOR_ELSE)],
+        )
+
+    def test_an_event_keeps_the_rationale_of_its_own_else(self):
+        text = DOOR.replace("    Door = Opened => Door' = Closed\n", "    Door = Opened => Door' = Closed\n    else reject\n")
+        text = text.replace("text {\n", 'text {\n    Door.Shut.else why "닫힌 문은 다시 닫지 않는다."\n')
+        handlings = {handling.event: (handling.kind, handling.why) for handling in parse_module(text).machines[0].handlings}
+        self.assertEqual(handlings, {"Push": ("ignore", DOOR_ELSE), "Shut": ("reject", "닫힌 문은 다시 닫지 않는다.")})
+
+    def test_the_new_attributes_stay_refused_where_a_name_cannot_hold_them(self):
+        for entry in (
+            'Door.Push stored "x"',
+            'Door.Push after "x"',
+            'Door.Closed why "x"',
+            'Door.Closed after "x"',
+            'Door.else "라벨"',
+            'Door.else stored "x"',
+            'Clerk stored "x"',
+            'EditDoor after "x"',
+        ):
+            with self.assertRaises(PdlSyntaxError, msg=entry) as raised:
+                parse_module(DOOR.replace("text {\n", "text {\n    %s\n" % entry))
+            self.assertIn("which it does not take", str(raised.exception), entry)
+
+    def test_the_machine_else_needs_an_else_on_the_machine(self):
+        with self.assertRaises(PdlSyntaxError) as raised:
+            parse_module(DOOR.replace(" cyclic else ignore", " cyclic"))
+        self.assertIn("text names Door.else, which is not defined", str(raised.exception))
+
+    def test_a_member_named_else_keeps_its_own_text(self):
+        text = (
+            "module m\nactor X\nM : {A, else} init A cyclic else ignore\n"
+            "M.Go @X {\nM = A => M' = else\nM = else => M' = A\n}\ntext { M.else \"그 밖\" }\n"
+        )
+        machine = parse_module(text).machines[0]
+        self.assertEqual(machine.state_labels, {"else": "그 밖"})
+
+    def test_the_document_shows_the_new_text_in_both_languages(self):
+        module = parse_module(DOOR)
+        korean = render(module, check(module))
+        for part in (
+            "- 상태: 닫힘 [저장값: CLOSED], 열림 [저장값: OPENED]\n",
+            "- 사건: 밀기\n  - 근거: 손님이 들어오려고 문을 민다.\n",
+            f"- 위에 적은 경우가 아니면 다음 사건은 무시한다: '밀기', 'Shut'\n  - 근거: {DOOR_ELSE}\n",
+            "- 문 관리 권한 (EditDoor)\n  - 근거: 문을 직접 여는 계정에 준다.\n",
+        ):
+            self.assertIn(part, korean)
+        self.assertEqual(korean.count(DOOR_ELSE), 1)
+        english = render(module, check(module), "en")
+        for part in (
+            "- States: Closed [Stored text: CLOSED], Opened [Stored text: OPENED]\n",
+            "- Event: Push\n  - Rationale: 손님이 들어오려고 문을 민다.\n",
+            f"- Except for the cases above, these events are ignored: 'Push', 'Shut'\n  - Rationale: {DOOR_ELSE}\n",
+            "- EditDoor\n  - Rationale: 문을 직접 여는 계정에 준다.\n",
+        ):
+            self.assertIn(part, english)
+        self.assertEqual(english.count(DOOR_ELSE), 1)
+
+    def test_the_document_lists_the_rationale_of_actors_externals_and_actions(self):
+        module = parse_module(DOOR)
+        korean = render(module, check(module))
+        self.assertIn(
+            "## 주체와 동작\n\n- 직원 (Clerk)\n  - 근거: 매장에서 문을 관리한다.\n- 출입 시스템 (Gateway)\n  - 근거: 출입 기록을 남긴다.\n"
+            "- 승인 (Approve)\n  - 근거: 관리자가 출입을 허락한다.\n\n## 권한\n",
+            korean,
+        )
+        english = render(module, check(module), "en")
+        self.assertIn(
+            "## Actors and actions\n\n- Clerk\n  - Rationale: 매장에서 문을 관리한다.\n- Gateway\n  - Rationale: 출입 기록을 남긴다.\n"
+            "- Approve\n  - Rationale: 관리자가 출입을 허락한다.\n\n## Permissions\n",
+            english,
+        )
+        silent = parse_module(DOOR.replace(' why "매장에서 문을 관리한다."', "").replace(' why "출입 기록을 남긴다."', "").replace(' why "관리자가 출입을 허락한다."', ""))
+        self.assertNotIn("## 주체와 동작", render(silent, check(silent)))
+
+    def test_two_states_of_a_machine_cannot_share_a_stored_text(self):
+        clash = DOOR.replace('stored "OPENED"', 'stored "CLOSED"')
+        messages = [finding.message for finding in check(parse_module(clash)) if finding.kind == "DUPLICATE"]
+        self.assertEqual(messages, ["states Closed, Opened of Door share the stored text 'CLOSED'"])
+        instances = SHOP + 'text {\nFlow.Open stored "X"\nFlow.Done stored "X"\n}\n'
+        self.assertEqual(Counter(finding.kind for finding in check(parse_module(instances)))["DUPLICATE"], 1)
+
+    def test_consistency_compares_the_stored_texts_of_a_machine(self):
+        machine = "module %s\nactor X\nM : {A, B} init A final {B}\nM.Go @X {\nM = A => M' = B\n}\ntext { M.A stored \"%s\" }\n"
+        same = [(Path("a.pdl"), parse_module(machine % ("a", "A"))), (Path("b.pdl"), parse_module(machine % ("b", "A")))]
+        self.assertEqual(compare(same), [])
+        other = [(Path("a.pdl"), parse_module(machine % ("a", "A"))), (Path("b.pdl"), parse_module(machine % ("b", "ALPHA")))]
+        self.assertEqual([finding.message for finding in compare(other)], ["machine M differs from a.pdl:3: the stored texts differ"])
+        states = [(Path("a.pdl"), parse_module(machine % ("a", "A"))), (Path("b.pdl"), parse_module((machine % ("b", "A")).replace("{A, B}", "{A, B, C}")))]
+        self.assertEqual([finding.message for finding in compare(states)], ["machine M differs from a.pdl:3: states differ"])
+
+    def test_the_new_text_attributes_survive_printing(self):
+        module = parse_module(DOOR)
+        printed = to_text(module)
+        again = parse_module(printed)
+        self.assertEqual(to_text(again), printed)
+        door, reprinted = module.machines[0], again.machines[0]
+        self.assertEqual((reprinted.event_notes, reprinted.state_stored), (door.event_notes, door.state_stored))
+        self.assertEqual([item.why for item in again.declarations], [item.why for item in module.declarations])
+        self.assertEqual([(item.event, item.why) for item in reprinted.handlings], [(item.event, item.why) for item in door.handlings])
+
+
 EDI_INPUT = """
 design edi_input
 

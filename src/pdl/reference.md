@@ -274,8 +274,8 @@ The `text` block holds the wording of the generated document, keyed by name:
 text {
     module "예약과 결제"
     Booking "예약" why "고객이 요청한 예약 한 건이다."
-    Booking.Requested "요청됨"
-    Booking.Confirm "확정"
+    Booking.Requested "요청됨" stored "REQUESTED"
+    Booking.Confirm "확정" why "직원이 결제를 확인하고 확정한다."
     Account.Fail.lock why "한도에 닿으면 잠근다." after "즉시"
     closed why "종료된 주문은 승인하지 않는다."
     Status.Active "활성" stored "ACTIVE"
@@ -287,10 +287,10 @@ text {
 The entries mean:
 
 - A string after a name is its label, and `why` gives its rationale.
-- `<Enum>.<Value>` labels a value, and `stored` gives the text that a database holds for it.
-- `<Entity>.<field>`, `<Machine>.<State>`, `<Machine>.<Event>`, and `<Machine>.<Counter>` label a member.
+- `<Enum>.<Value>` and `<Machine>.<State>` label a value or a state, and `stored` gives the text that a database holds for it.
+- `<Entity>.<field>`, `<Machine>.<Event>`, and `<Machine>.<Counter>` label a member. A field and an event also take `why`, and the rationale of an event covers every clause of it.
 - `<Machine>.<Event>.<tag>` and the tag of a rule attach a rationale to a clause or a rule, and `after` records a time limit of a clause as text.
-- `<Machine>.<Event>.else` names the `else` clause of an event.
+- `<Machine>.<Event>.else` names the `else` clause of an event, and `<Machine>.else` names the `else` clause of the machine declaration. `<Machine>.else` takes only `why`, which becomes the rationale of that clause in every event that receives it.
 - `mixed` labels the extra value of a derivation.
 
 An entry can name a definition that the module imports. An entry that names nothing in the module is a syntax error, and so is an entry that gives a name a label or a rationale that the name cannot hold or gives one attribute twice.

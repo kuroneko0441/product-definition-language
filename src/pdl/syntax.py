@@ -185,6 +185,7 @@ class Parser:
         self.text_attributes = TEXT_ATTRIBUTES
         self.tags: dict[tuple[str, ...], list] = {}
         self.defaults: dict[str, Clause] = {}
+        self.default_handlings: dict[str, list[Handling]] = {}
         self.named_texts: dict[str, int] = {}
         self.shorthands: dict[str, tuple[str, int]] = {}
         for position, token in enumerate(tokens[:-2]):
@@ -838,7 +839,9 @@ class Parser:
                 self.place(machine, block, clause)
             default = self.defaults.get(machine.name)
             if default is not None and all(clause.guard for clause in block.clauses):
+                placed = len(machine.handlings)
                 self.place(machine, block, default)
+                self.default_handlings.setdefault(machine.name, []).extend(machine.handlings[placed:])
         for run in self.runs:
             self.place_run(module, run)
 
@@ -954,10 +957,8 @@ class Parser:
                 owner.label = label
             elif label:
                 unused.append("a label")
-            if why and not isinstance(owner, Declaration):
+            if why:
                 owner.why = why
-            elif why:
-                unused.append("why")
             if "mixed" in text and isinstance(owner, Derivation):
                 owner.mixed_label = text["mixed"]
             elif "mixed" in text:
@@ -979,14 +980,23 @@ class Parser:
                 owner.field_labels[member] = label
             if why:
                 owner.field_notes[member] = why
-        elif isinstance(owner, Machine) and member in (*owner.states, *owner.events, *owner.counters):
+        elif isinstance(owner, Machine) and member in owner.states:
+            self.refuse_unused(entry, {"label", "stored"})
+            owner.state_labels[member] = label
+            if "stored" in text:
+                owner.state_stored[member] = text["stored"]
+        elif isinstance(owner, Machine) and member in owner.events:
+            self.refuse_unused(entry, {"label", "why"})
+            owner.event_labels[member] = label
+            if why:
+                owner.event_notes[member] = why
+        elif isinstance(owner, Machine) and member in owner.counters:
             self.refuse_unused(entry, {"label"})
-            if member in owner.states:
-                owner.state_labels[member] = label
-            elif member in owner.events:
-                owner.event_labels[member] = label
-            else:
-                owner.counter_labels[member] = label
+            owner.counter_labels[member] = label
+        elif isinstance(owner, Machine) and member == "else" and owner.name in self.defaults:
+            self.refuse_unused(entry, {"why"})
+            for handling in self.default_handlings.get(owner.name, []):
+                handling.why = why
         else:
             raise PdlSyntaxError(entry.line, f"text names {'.'.join(key)}, which is not defined")
 

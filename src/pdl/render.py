@@ -111,6 +111,7 @@ LABELS = {
         "forbid": "금지",
         "conditional": "조건부",
         "state": "상태",
+        "states": "상태",
         "event": "사건",
         "from": "출발",
         "to": "도착",
@@ -126,6 +127,7 @@ LABELS = {
         "expect": "기대 상태",
         "law": "규칙",
         "any": "조건 없음",
+        "declarations": "주체와 동작",
         "permissions": "권한",
         "required_by": "필요한 곳",
         "granted_by": "부여하는 주체",
@@ -190,6 +192,7 @@ LABELS = {
         "forbid": "Forbid",
         "conditional": "Conditional",
         "state": "State",
+        "states": "States",
         "event": "Event",
         "from": "From",
         "to": "To",
@@ -205,6 +208,7 @@ LABELS = {
         "expect": "Expected state",
         "law": "Rule",
         "any": "Any",
+        "declarations": "Actors and actions",
         "permissions": "Permissions",
         "required_by": "Required by",
         "granted_by": "Granted by",
@@ -255,6 +259,18 @@ def owner_text(name: str, module: Module, names: Names, language: str) -> str:
     return f"anyone holding {name}"
 
 
+def render_declarations(module: Module, labels: dict[str, str], names: Names) -> list[str]:
+    explained = [d for d in module.declarations if d.kind in ("actor", "external", "action") and d.why]
+    if not explained:
+        return []
+    lines = [f"## {labels['declarations']}", ""]
+    for declaration in explained:
+        shown = names.show(declaration.name)
+        lines.append(f"- {shown} ({declaration.name})" if shown != declaration.name else f"- {shown}")
+        lines.append(f"  - {labels['why']}: {declaration.why}")
+    return lines + [""]
+
+
 def render_holders(module: Module, labels: dict[str, str], names: Names, language: str) -> list[str]:
     permissions = [declaration for declaration in module.declarations if declaration.kind == "permission"]
     if not permissions:
@@ -263,6 +279,8 @@ def render_holders(module: Module, labels: dict[str, str], names: Names, languag
     for permission in permissions:
         shown = names.show(permission.name)
         lines.append(f"- {shown} ({permission.name})" if shown != permission.name else f"- {shown}")
+        if permission.why:
+            lines.append(f"  - {labels['why']}: {permission.why}")
         places = []
         for machine in module.machines:
             for event in machine.events:
@@ -450,6 +468,12 @@ def render_machines(
             lines.append(f"    {transition.source} --> {transition.target}: {event}{actor}")
         lines += [f"    {terminal} --> [*]" for terminal in machine.terminals]
         lines += ["```", ""]
+        if machine.state_stored:
+            shown_states = [
+                state_text(machine, s) + (f" [{labels['stored']}: {machine.state_stored[s]}]" if s in machine.state_stored else "")
+                for s in machine.states
+            ]
+            lines.append(f"- {labels['states']}: {', '.join(shown_states)}")
         lines.append(f"- {labels['initial']}: {state_text(machine, machine.initial)}")
         if machine.terminals:
             lines.append(
@@ -463,6 +487,9 @@ def render_machines(
             shown = machine.counter_labels.get(counter) if language == "ko" else None
             limit = names.show(machine.counter_bounds[counter]) if counter in machine.counter_bounds else maximum
             lines.append(f"- {labels['counter']}: {shown or counter} (0 ~ {limit})")
+        for event in machine.events:
+            if event in machine.event_notes:
+                lines += [f"- {labels['event']}: {event_text(machine, event)}", f"  - {labels['why']}: {machine.event_notes[event]}"]
         lines.append("")
         for transition in machine.transitions:
             source = state_text(machine, transition.source)
@@ -671,6 +698,7 @@ def render(module: Module, findings: list[Finding], language: str = "ko", draft:
     lines += render_machines(module, labels, names, language)
     lines += render_permissions(module, index, labels, names, language, summary=False)
     lines += render_views(module, labels, names, language)
+    lines += render_declarations(module, labels, names)
     lines += render_holders(module, labels, names, language)
     if module.invariants:
         lines += [f"## {labels['invariants']}", ""]

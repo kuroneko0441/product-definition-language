@@ -101,6 +101,7 @@ class Declaration:
     kind: str
     name: str
     label: str = ""
+    why: str = ""
     performed_by: list[str] = field(default_factory=list)
     applies_to: list[str] = field(default_factory=list)
     grants: list[str] = field(default_factory=list)
@@ -169,6 +170,8 @@ class Machine:
     entity: str = ""
     replica: bool = False
     counter_bounds: dict[str, str] = field(default_factory=dict)
+    event_notes: dict[str, str] = field(default_factory=dict)
+    state_stored: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass

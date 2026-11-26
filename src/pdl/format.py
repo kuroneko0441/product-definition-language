@@ -150,14 +150,14 @@ class Writer:
         lines = [f"{machine.name}{owner} : {{{', '.join(machine.states)}}}{start}{ending}"]
         self.text(machine.name, machine.label, why=machine.why)
         for state in machine.states:
-            self.text(f"{machine.name}.{state}", machine.state_labels.get(state, ""))
+            self.text(f"{machine.name}.{state}", machine.state_labels.get(state, ""), stored=machine.state_stored.get(state, ""))
         for counter, maximum in machine.counters.items():
             lines.append(f"{machine.name}.{counter} : 0..{machine.counter_bounds.get(counter, maximum)}")
             self.text(f"{machine.name}.{counter}", machine.counter_labels.get(counter, ""))
         events = list(machine.events)
         events += [item.event for item in (*machine.transitions, *machine.handlings) if item.event not in events]
         for event in dict.fromkeys(events):
-            self.text(f"{machine.name}.{event}", machine.event_labels.get(event, ""))
+            self.text(f"{machine.name}.{event}", machine.event_labels.get(event, ""), why=machine.event_notes.get(event, ""))
             lines += self.block(machine, event)
         self.section(lines)
 
@@ -199,7 +199,7 @@ class Writer:
             on = f" on ({', '.join(declaration.applies_to)})" if declaration.applies_to else ""
             grants = f" grants {', '.join(declaration.grants)}" if declaration.grants else ""
             lines.append(f"{declaration.kind} {declaration.name}{by}{on}{grants}")
-            self.text(declaration.name, declaration.label)
+            self.text(declaration.name, declaration.label, why=declaration.why)
         self.section(lines)
         lines = []
         for number, rule in enumerate(module.rules, start=1):

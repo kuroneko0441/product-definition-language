@@ -1192,6 +1192,22 @@ def check_machine(machine: Machine, index: Index) -> list[Finding]:
     return findings
 
 
+def shared_stored_texts(owner: str, members: str, stored: dict[str, str], line: int) -> list[Finding]:
+    groups: dict[str, list[str]] = {}
+    for member, text in stored.items():
+        groups.setdefault(text, []).append(member)
+    return [
+        Finding(
+            "DUPLICATE",
+            f"{members} {', '.join(names)} of {owner} share the stored text {text!r}",
+            line,
+            subject=(owner, *names),
+        )
+        for text, names in groups.items()
+        if len(names) > 1
+    ]
+
+
 def check_enums(module: Module, index: Index) -> list[Finding]:
     findings = []
     for enum in module.enums:
@@ -1203,9 +1219,7 @@ def check_enums(module: Module, index: Index) -> list[Finding]:
                 findings.append(
                     Finding("DUPLICATE", f"value {value} of {enum.name} is listed {count} times", enum.line, subject=(enum.name, value))
                 )
-        stored_counts: dict[str, list[str]] = {}
-        for value, text in enum.stored.items():
-            stored_counts.setdefault(text, []).append(value)
+        for value in enum.stored:
             if value not in enum.values:
                 findings.append(
                     Finding(
@@ -1215,16 +1229,7 @@ def check_enums(module: Module, index: Index) -> list[Finding]:
                         subject=(enum.name, value),
                     )
                 )
-        for text, values in stored_counts.items():
-            if len(values) > 1:
-                findings.append(
-                    Finding(
-                        "DUPLICATE",
-                        f"values {', '.join(values)} of {enum.name} share the stored text {text!r}",
-                        enum.line,
-                        subject=(enum.name, *values),
-                    )
-                )
+        findings.extend(shared_stored_texts(enum.name, "values", enum.stored, enum.line))
     return findings
 
 
@@ -1821,6 +1826,7 @@ def check_machines(module: Module, index: Index) -> list[Finding]:
     for machine in module.machines:
         if not machine.replica:
             findings.extend(check_machine(machine, index))
+            findings.extend(shared_stored_texts(machine.name, "states", machine.state_stored, machine.line))
     return findings
 
 
