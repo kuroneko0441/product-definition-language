@@ -2,6 +2,29 @@
 
 This file records the notable changes of each release of the plan definition language (PDL) compiler. Each release is tagged `v<version>` in the Git repository.
 
+## 0.7.0 - 2026-11-26
+
+This release adds the following features:
+
+- An `event <Name>` statement declares an event that no machine owns, such as a request that changes nothing or a change of every instance that matches a condition. A screen triggers it by its name, and a run of several machines lists it by its name.
+- `accept` as the outcome of a clause declares that the event succeeds and changes nothing.
+- A clause changes several machines and instances in one step. It sets another machine of the module, the machine of a named instance, or, with `all x in <Entity>: <condition> => <change>`, every instance for which the condition holds.
+- An event takes parameters, written as `<Machine>.<Event>(c in Cause?)`, and a clause stores a parameter in a `var` field. A run gives the values, as in `RecordCause(Blur)`.
+- `time` is a reserved actor for a transition that happens as time passes with no actor behind it. A clause that `time` causes without an `after` text is reported as `MISSING`.
+- `import` merges the machines, events without a machine, constants, scopes, and `assume` statements of the imported file. A module reads an imported machine in its guards and invariants, cannot change it, and reports no finding about it.
+- A `text` entry gives `why` to an event, an actor, an external system, an action, or a permission, `stored` to a state of a machine, and `why` to the `else` clause of a machine declaration through `<Machine>.else`.
+- The type of a computed value is an entity or takes `?`, and a source of a computed value is a machine.
+- The reference shows how an entity of a pair holds a state or a computed value for each pair.
+
+This release changes the following behavior:
+
+- A definition named `time` is a syntax error.
+- A statement that starts with `event` declares an event without a machine.
+- A state that only another event sets is reachable, so it is no longer reported as `UNREACHABLE`.
+- A run applies a guarded `reject` clause before the `else` clause of the event, so a run through a refused case fails even when the `else` clause ignores the event.
+- An event block for a machine that the module imports is a syntax error.
+- `pdl consistency` compares the stored texts of the states and the parameters of the events of a machine.
+
 ## 0.6.0 - 2026-11-12
 
 This release adds the following features:

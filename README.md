@@ -9,7 +9,7 @@ The compiler reports the holes in a module, such as a state with no way out or a
 uv tool install git+ssh://git@github.com/kuroneko0441/plan-definition-language
 ```
 
-Append `@v0.6.0` to the URL to install a release. [CHANGELOG.md](CHANGELOG.md) lists the changes of each release.
+Append `@v0.7.0` to the URL to install a release. [CHANGELOG.md](CHANGELOG.md) lists the changes of each release.
 
 ## Usage
 
