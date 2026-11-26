@@ -8,13 +8,14 @@ from unittest import mock
 
 import z3
 
-from pdl.checks import check, check_design, compile_text, kind_level, without_unread_imports
+from pdl.checks import Index, check, check_design, check_machine, compile_text, entering, kind_level, without_unread_imports
 from pdl.cli import check_consistency, main
+from pdl.ground import expand
 from pdl.project import beside, compare, load
 from pdl.render import render, render_design
 from pdl import syntax
 from pdl.format import to_text
-from pdl.model import Design, Module
+from pdl.model import And, Atom, Change, Design, Module
 from pdl.syntax import PdlSyntaxError, parse_module
 
 LIBRARY = """
@@ -1166,7 +1167,308 @@ class FieldUpdateTest(unittest.TestCase):
         self.assertIn("paid: Flag [starts as: No]", document)
 
 
-SHORTHANDS = PARCEL.replace("this.paid = Yes", "is_paid(this)") + (
+PHOTOS = """
+module photos
+actor Labeler
+Label : {Empty, Assigned} init Empty cyclic
+Example : {Absent, Present, Dropped} init Absent cyclic
+Label.Assign @Labeler {
+    Label = Empty => Label' = Assigned
+    else reject
+}
+Label.Clear @Labeler {
+    Label = Assigned & Example = Present => Label' = Empty & Example' = Dropped
+    Label = Assigned & Example != Present => Label' = Empty
+    else reject
+}
+Example.Mark @Labeler {
+    Example = Absent & Label = Assigned => Example' = Present
+    else reject
+}
+Example.Restore @Labeler {
+    Example = Dropped => Example' = Absent
+    else reject
+}
+inv example_has_label: Example = Present => Label = Assigned
+"""
+PHOTOS_TEXT = 'text {\nLabel "라벨"\nLabel.Clear "해제"\nExample "예시"\nExample.Dropped "삭제됨"\n}\n'
+BASELINE = """
+module baseline
+actor Operator
+Run key (id) passive { id: Text }
+scope Run 3
+Baseline of Run : {No, Yes} init No cyclic
+Baseline.Set @Operator {
+    Baseline = No => (all r in Run: r != this => r.Baseline' = No) & Baseline' = Yes
+    else reject
+}
+Baseline.Clear @Operator {
+    Baseline = Yes => Baseline' = No
+    else reject
+}
+inv one_baseline: all a in Run: all b in Run: a.Baseline = Yes & b.Baseline = Yes => a = b
+"""
+BASELINE_CHANGE = "(all r in Run: r != this => r.Baseline' = No) & "
+KINDS = BASELINE.replace("{ id: Text }", "{ id: Text, kind: Kind fixed }").replace("actor Operator", "actor Operator\nKind : {A, B}")
+KINDS = KINDS.replace("r != this =>", "r != this & r.kind = this.kind =>").replace("inv one_baseline", "inv one_baseline_per_kind")
+KINDS = KINDS.replace("=> a = b", "& a.kind = b.kind => a = b")
+PHOTO_COPIES = """
+module m
+actor X
+Photo key (id) passive { id: Text }
+scope Photo 2
+Label of Photo : {Empty, Assigned} init Empty cyclic
+Example of Photo : {Absent, Present} init Absent cyclic
+Label.Assign @X {
+    Label = Empty => this.Label' = Assigned
+    else reject
+}
+Label.Clear @X {
+    Label = Assigned => Label' = Empty & this.Example' = Absent
+    else reject
+}
+Example.Mark @X {
+    Example = Absent & this.Label = Assigned => Example' = Present
+    else reject
+}
+Example.Unmark @X {
+    Example = Present => Example' = Absent
+    else reject
+}
+inv example_has_label: all p in Photo: p.Example = Present => p.Label = Assigned
+"""
+
+
+class ChangeTest(unittest.TestCase):
+    def findings(self, text: str) -> list[tuple[str, str]]:
+        return [(f.kind, f.message) for f in check(parse_module(text)) if f.blocking]
+
+    def error(self, text: str) -> str:
+        with self.assertRaises(PdlSyntaxError) as raised:
+            parse_module(text)
+        return raised.exception.message
+
+    def test_each_form_of_a_change_is_parsed(self):
+        clause = "Baseline = No => Baseline' = Yes & Other' = On & Run2.Baseline' = No & this.flag' = On & CHANGE"
+        text = BASELINE.replace("Baseline = No => (all r in Run: r != this => r.Baseline' = No) & Baseline' = Yes", clause)
+        text = text.replace("{ id: Text }", "{ id: Text, flag: Flag var init Off }").replace("actor Operator", "actor Operator\nFlag : {Off, On}")
+        text += "Other : {Off, On} init Off cyclic\n"
+        condition = And([Atom("r", "!=", "this"), Atom("r.flag", "=", "On")])
+        for change, expected in (
+            ("all r in Run: r.flag' = Off", Change("r", "Run", "r.flag", "Off")),
+            ("∀ r in Run: r.Baseline' = No", Change("r", "Run", "r.Baseline", "No")),
+            ("all r in Run: r != this & r.flag = On => r.Baseline' = No", Change("r", "Run", "r.Baseline", "No", condition)),
+        ):
+            with self.subTest(change=change):
+                transition = parse_module(text.replace("CHANGE", change)).machines[0].transitions[0]
+                self.assertEqual((transition.target, transition.stays), ("Yes", False))
+                self.assertEqual(transition.updates, [("Other", "On"), ("Run2.Baseline", "No"), ("this.flag", "On")])
+                self.assertEqual(transition.changes, [expected])
+        own = parse_module(BASELINE.replace("Baseline = Yes => Baseline' = No", "Baseline = Yes => this.Baseline' = No"))
+        self.assertEqual([(t.target, t.updates, t.stays) for t in own.machines[0].transitions][1], ("No", [], False))
+
+    def test_a_change_for_every_instance_takes_parentheses_when_another_change_follows_it(self):
+        accepted = (
+            "Baseline = No => (all r in Run: r != this => r.Baseline' = No) & Baseline' = Yes",
+            "Baseline = No => Baseline' = Yes & all r in Run: r != this => r.Baseline' = No",
+            "Baseline = No => Baseline' = Yes & all r in Run: (all s in Run: s.Baseline = No) => r.Baseline' = No",
+        )
+        for clause in accepted:
+            with self.subTest(clause=clause):
+                parse_module(BASELINE.replace(BASELINE_CHANGE + "Baseline' = Yes", clause.removeprefix("Baseline = No => ")))
+        refused = (
+            ("all r in Run: r != this => r.Baseline' = No & Baseline' = Yes", "so it takes parentheses when another change follows it"),
+            ("(Baseline' = Yes)", "parentheses in an outcome hold a change for every instance"),
+            ("some r in Run: r.Baseline' = No", "so a change cannot start with some"),
+            ("∃ r in Run: r.Baseline' = No", "so a change cannot start with some"),
+            ("all r in Run: all s in Run: s.Baseline' = No", "cannot hold another change for every instance"),
+            ("all r in Run: r != this => all s in Run: s.Baseline' = No", "cannot hold another change for every instance"),
+            ("all r in Run: all s in Run: s.Baseline = No => r.Baseline' = No", "a quantifier in its condition takes parentheses"),
+            ("all r in Run: this.Baseline' = No", "the change of all r in Run sets a machine or a field of r, written as r.<name>"),
+        )
+        for outcome, message in refused:
+            with self.subTest(outcome=outcome):
+                self.assertIn(message, self.error(BASELINE.replace(BASELINE_CHANGE + "Baseline' = Yes", outcome)))
+
+    def test_a_clause_changes_another_machine_in_the_same_step(self):
+        self.assertEqual(self.findings(PHOTOS), [])
+        findings = self.findings(PHOTOS.replace(" & Example' = Dropped", ""))
+        self.assertEqual([kind for kind, _ in findings], ["UNREACHABLE", "TRAP", "INVARIANT_VIOLATED"])
+        self.assertIn("fails after: Label: Assign -> Example: Mark -> Label: Clear", findings[2][1])
+
+    def test_a_state_that_another_event_sets_is_reachable_and_left(self):
+        module = expand(parse_module(PHOTOS))[0]
+        example = module.machines[1]
+        index = Index(module)
+        self.assertEqual(check_machine(example, index, {("Present", "Dropped")}), [])
+        self.assertEqual(
+            [f.message for f in check_machine(example, index)],
+            ["state Dropped of Example cannot be reached", "state Present of Example cannot return to the initial state"],
+        )
+        self.assertEqual(entering(module.machines), {"Example": {("Present", "Dropped")}})
+        unguarded = PHOTOS.replace("Label = Assigned & Example = Present =>", "Label = Assigned =>").replace(
+            "    Label = Assigned & Example != Present => Label' = Empty\n", ""
+        )
+        edges = entering(expand(parse_module(unguarded))[0].machines)
+        self.assertEqual(edges, {"Example": {("Absent", "Dropped"), ("Present", "Dropped"), ("Dropped", "Dropped")}})
+
+    def test_a_clause_changes_the_copy_of_this_or_of_a_named_instance(self):
+        self.assertEqual(self.findings(PHOTO_COPIES), [])
+        findings = self.findings(PHOTO_COPIES.replace("this.Example' = Absent", "Photo2.Example' = Absent"))
+        self.assertEqual([kind for kind, _ in findings], ["INVARIANT_VIOLATED"])
+        self.assertIn("Photo1.Example=Present, Photo1.Label=Empty", findings[0][1])
+        transition = parse_module(PHOTO_COPIES).machines[0].transitions[0]
+        self.assertEqual((transition.target, transition.updates), ("Assigned", []))
+
+    def test_marking_one_baseline_unmarks_every_other_run(self):
+        self.assertEqual(self.findings(BASELINE), [])
+        findings = check(parse_module(BASELINE.replace(BASELINE_CHANGE, "")))
+        self.assertEqual([f.kind for f in findings], ["INVARIANT_VIOLATED"])
+        self.assertEqual(findings[0].witness.path if findings[0].witness else [], ["Run1.Baseline: Set", "Run2.Baseline: Set"])
+
+    def test_an_undecided_condition_splits_the_clause(self):
+        self.assertEqual(self.findings(KINDS), [])
+        machine = expand(parse_module(KINDS))[0].machines[0]
+        copies = [t for t in machine.transitions if t.event == "Set"]
+        self.assertEqual([t.variant for t in copies], [0, 1, 2, 3])
+        self.assertEqual([len(t.updates) for t in copies], [2, 1, 1, 0])
+        self.assertEqual(len({t.line for t in copies}), 1)
+        across = KINDS.replace("& a.kind = b.kind ", "")
+        self.assertEqual([kind for kind, _ in self.findings(across)], ["INVARIANT_VIOLATED"])
+        other = KINDS.replace("r.kind = this.kind", "r.kind != this.kind")
+        self.assertEqual([kind for kind, _ in self.findings(other)], ["INVARIANT_VIOLATED"])
+
+    def test_the_copies_of_a_clause_count_as_one_clause(self):
+        free = KINDS.replace("kind: Kind fixed", "kind: Kind").replace("& a.kind = b.kind ", "")
+        self.assertEqual([kind for kind, _ in self.findings(free)], ["INVARIANT_VIOLATED"])
+        self.assertEqual(len([t for t in expand(parse_module(free))[0].machines[0].transitions if t.event == "Set"]), 4)
+        ownerless = self.findings(KINDS.replace("Baseline.Set @Operator", "Baseline.Set"))
+        self.assertEqual([kind for kind, _ in ownerless], ["OWNERLESS"])
+        clash = KINDS.replace("    else reject\n}\nBaseline.Clear", "    Baseline = No & this.kind = A => Baseline' = Yes\n    else reject\n}\nBaseline.Clear")
+        conflicts = [message for kind, message in self.findings(clash) if kind == "CONTRADICTION"]
+        self.assertEqual(len(conflicts), 1)
+        self.assertIn("No on Set has conflicting outcomes when ", conflicts[0])
+        self.assertIn("Run1.kind=A", conflicts[0])
+        gap = KINDS.replace("    else reject\n}\nBaseline.Clear", "}\nBaseline.Clear")
+        self.assertEqual([kind for kind, _ in self.findings(gap)], ["UNHANDLED"])
+        for text, expected in ((KINDS, Counter()), (clash, Counter({"CONTRADICTION": 1})), (gap, Counter())):
+            with mock.patch("pdl.checks.worlds", side_effect=static_only):
+                solved = Counter(f.kind for f in check(parse_module(text)) if f.kind in ("CONTRADICTION", "UNCOVERED"))
+            self.assertEqual(solved, expected)
+        module = parse_module(KINDS)
+        for language, sentence in (("ko", "'Set'가 일어나면"), ("en", ", Set moves to")):
+            self.assertEqual(render(module, check(module), language).count(sentence), 1)
+
+    def test_two_changes_that_set_one_variable_differently_contradict(self):
+        message = "the changes of the clause set Run1.Baseline to Yes and No in one step"
+        reaching = BASELINE.replace("r != this => ", "")
+        self.assertEqual(self.findings(reaching), [("CONTRADICTION", message)])
+        self.assertEqual([kind for kind, _ in self.findings(reaching.replace("r.Baseline' = No", "r.Baseline' = Yes"))], ["INVARIANT_VIOLATED"])
+        twice = PHOTOS.replace("Example' = Dropped", "Example' = Dropped & Example' = Absent")
+        self.assertEqual(self.findings(twice)[0], ("CONTRADICTION", "the changes of the clause set Example to Dropped and Absent in one step"))
+        self.assertEqual(self.findings(PHOTOS.replace("Example' = Dropped", "Example' = Dropped & Example' = Dropped")), [])
+        possible = KINDS.replace("r != this & r.kind = this.kind", "r.kind = A")
+        self.assertIn(("CONTRADICTION", message), self.findings(possible))
+        impossible = KINDS.replace("r != this & r.kind = this.kind", "r.kind = A & this.kind = B")
+        self.assertNotIn("CONTRADICTION", [kind for kind, _ in self.findings(impossible)])
+
+    def test_a_change_that_reaches_its_own_copy_moves_a_clause_that_names_no_next_state(self):
+        reset = BASELINE.replace("Baseline = Yes => Baseline' = No", "Baseline = Yes => all r in Run: r.Baseline' = No")
+        self.assertEqual(self.findings(reset), [])
+        transition = next(t for t in expand(parse_module(reset))[0].machines[0].transitions if t.event == "Clear")
+        self.assertEqual((transition.source, transition.target), ("Yes", "No"))
+        self.assertIn("Baseline = Yes => all r in Run: r.Baseline' = No", to_text(parse_module(reset)))
+
+    def test_a_change_names_a_machine_a_state_an_instance_and_a_scoped_entity(self):
+        cases = (
+            ("GLOBAL", "Ghost' = On", "Ghost is not a machine, so a clause cannot set it"),
+            ("GLOBAL", "Mark' = On", "Mark belongs to entity Run, so a clause sets the copy of an instance, such as this.Mark"),
+            ("GLOBAL", "Tries' = None", "counter Tries belongs to another machine, so a clause cannot set it"),
+            ("GLOBAL", "Tries' = 1", "counter Tries in Off -> On on Flip is not a counter of Other"),
+            ("LOCAL", "Other' = Maybe", "Maybe is not a state of Other"),
+            ("LOCAL", "this.Mark' = Maybe", "Maybe is not a state of this.Mark"),
+            ("LOCAL", "Run9.Mark' = On", "Run9 in Run9.Mark is not a bound variable or an entity instance"),
+            ("LOCAL", "this.Ghost' = On", "Run has no field, machine, or counter named Ghost"),
+            ("LOCAL", "this.Tries' = 1", "this.Tries is a counter, which only a clause of its own machine sets"),
+            ("LOCAL", "all r in Ghost: r.Mark' = On", "entity Ghost of the change is not defined"),
+            ("LOCAL", "all r in Item: r.Mark' = On", "entity Item of the change has no scope"),
+            ("LOCAL", "all r in Run: r.Mark' = Maybe", "Maybe is not a state of r.Mark"),
+        )
+        base = BASELINE.replace("Run key (id)", "Item passive {}\nRun key (id)").replace("Baseline' = No\n", "Baseline' = No & LOCAL\n")
+        base += "Other : {Off, On} init Off cyclic\nOther.Flip @Operator {\nOther = Off => Other' = On & GLOBAL\nelse reject\n}\n"
+        base += "Baseline.Tries : 0..2\nMark of Run : {Off, On} init Off cyclic\n"
+        for place, change, message in cases:
+            with self.subTest(change=change):
+                text = base.replace(place, change).replace(" & GLOBAL", "").replace(" & LOCAL", "")
+                self.assertIn(("UNDEFINED", message), self.findings(text))
+        own = BASELINE.replace("Baseline = Yes => Baseline' = No", "Baseline = Yes => Tries' = None") + "Baseline.Tries : 0..2\n"
+        self.assertEqual(self.error(own), "Tries' must be a number or Tries plus a number")
+
+    def test_a_run_sees_the_changes_of_another_machine(self):
+        joint = "run r: Label = Empty & Example = Absent -> Label.Assign, Example.Mark, Label.Clear -> Label = Empty & Example = {}\n"
+        self.assertEqual(self.findings(PHOTOS + joint.format("Dropped")), [])
+        self.assertEqual(self.findings(PHOTOS + joint.format("Present")), [("SCENARIO_FAILED", "scenario r ends with Example is Dropped instead of Present")])
+        self.assertEqual(self.findings(BASELINE + "run s: Baseline = No -> Set, Clear, Set -> Baseline = Yes\n"), [])
+
+    def test_the_solver_agrees_with_enumeration(self):
+        pair = KINDS.replace("scope Run 3", "scope Run 2")
+        for text in (PHOTOS.replace(" & Example' = Dropped", ""), BASELINE, BASELINE.replace(BASELINE_CHANGE, ""), pair.replace("r.kind = this.kind", "r.kind != this.kind")):
+            listed = [(f.kind, f.line) for f in check(parse_module(text)) if f.kind == "INVARIANT_VIOLATED"]
+            with mock.patch("pdl.checks.SYSTEM_LIMIT", 0):
+                solved = [(f.kind, f.line) for f in check(parse_module(text)) if f.kind == "INVARIANT_VIOLATED"]
+            self.assertEqual(solved, listed, text[:40])
+
+    def test_the_document_shows_the_changes(self):
+        module = parse_module(PHOTOS + PHOTOS_TEXT)
+        korean = render(module, check(module))
+        self.assertIn("'해제'가 일어나면 'Empty' 상태가 된다. (주체: Labeler) (함께 변경: 예시 = 삭제됨)", korean)
+        self.assertIn("- 다른 사건이 변경: 라벨의 '해제' -> 삭제됨", korean)
+        english = render(module, check(module), "en")
+        self.assertIn("Clear moves to Empty. (actor: Labeler) (also changes: Example = Dropped)", english)
+        self.assertIn("- Changed by other events: Label.Clear -> Dropped", english)
+        labels = 'text {\nRun "재현 실행"\nBaseline "기준"\nBaseline.No "아님"\nBaseline.Set "지정"\n}\n'
+        module = parse_module(BASELINE.replace("Run2.Baseline", "") + labels)
+        self.assertIn("(함께 변경: 재현 실행 r마다 r가 'this'가 아닐 때 기준 = 아님)", render(module, check(module)))
+        self.assertIn("(also changes: every Run r where r is not this: Baseline = No)", render(module, check(module), "en"))
+        named = parse_module(BASELINE.replace(BASELINE_CHANGE, "Run2.Baseline' = No & (all r in Run: r.id' = No) & ") + labels)
+        self.assertIn("(함께 변경: Run2의 기준 = 아님, 모든 재현 실행: Text = No)", render(named, []))
+        self.assertIn("(also changes: Run2.Baseline = No, every Run: Text = No)", render(named, [], "en"))
+
+    def test_the_module_is_written_back(self):
+        for text, written in (
+            (BASELINE, "Baseline = No => Baseline' = Yes & all r in Run: r != this => r.Baseline' = No"),
+            (PHOTOS, "Label = Assigned & Example = Present => Label' = Empty & Example' = Dropped"),
+            (
+                BASELINE.replace(BASELINE_CHANGE, "(all r in Run: (r = this => r.Baseline = No) => r.Baseline' = No) & (all s in Run: s.Baseline' = No) & "),
+                "Baseline' = Yes & (all r in Run: (r = this => r.Baseline = No) => r.Baseline' = No) & all s in Run: s.Baseline' = No",
+            ),
+        ):
+            with self.subTest(written=written):
+                printed = to_text(parse_module(text))
+                self.assertIn(written, printed)
+                self.assertEqual(to_text(parse_module(printed)), printed)
+
+    def test_a_condition_of_a_change_reads_an_imported_machine(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "pose_labels.pdl").write_text(POSE_LABELS, encoding="utf-8")
+            audit = POSE_AUDIT.replace(
+                "Audit = Open & this.PoseLabeling = Reviewed => Audit' = Passed",
+                "Audit = Open => Audit' = Passed & all p in Photo: p.PoseLabeling = Reviewed => p.Audit' = Passed",
+            )
+            self.assertEqual(check(parse_module(audit, root / "main.pdl")), [])
+            for changed in ("Audit' = Passed & PoseLabeling' = Pending", "Audit' = Passed & this.PoseLabeling' = Pending"):
+                with self.subTest(changed=changed):
+                    refused = audit.replace("Audit' = Passed & all p in Photo: p.PoseLabeling = Reviewed => p.Audit' = Passed", changed)
+                    messages = [f.message for f in check(parse_module(refused, root / "main.pdl")) if f.kind == "UNDEFINED"]
+                    path = changed.rpartition(" & ")[2].removesuffix("' = Pending")
+                    self.assertEqual(
+                        messages,
+                        [f"{path} is refused, because machine PoseLabeling is imported and a module changes only the machines it declares"] * 2,
+                    )
+
+
+SHORTHANDS =PARCEL.replace("this.paid = Yes", "is_paid(this)") + (
     "pred is_paid(p): p.paid = Yes\n"
     "pred settled(p): bill(p) = Settled & is_paid(p)\n"
     "fun bill(p): p.Billing\n"

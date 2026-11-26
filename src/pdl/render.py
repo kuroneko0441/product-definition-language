@@ -16,6 +16,7 @@ from .checks import (
 from .ground import expand
 from .model import (
     TIME_ACTOR,
+    Change,
     Design,
     Link,
     Machine,
@@ -24,6 +25,7 @@ from .model import (
     Term,
 )
 from .project import Plan, union
+from .syntax import conjuncts
 from .prose import (
     Names,
     attach,
@@ -79,6 +81,8 @@ LABELS = {
         "fixed": "변하지 않음",
         "first_value": "처음 값",
         "update": "값 변경",
+        "also_changes": "함께 변경",
+        "changed_by": "다른 사건이 변경",
         "after": "제한 시간",
         "time_actor": "시간 경과",
         "stored": "저장값",
@@ -161,6 +165,8 @@ LABELS = {
         "fixed": "fixed",
         "first_value": "starts as",
         "update": "sets",
+        "also_changes": "also changes",
+        "changed_by": "Changed by other events",
         "after": "time limit",
         "time_actor": "the passing of time",
         "stored": "Stored text",
@@ -470,6 +476,33 @@ def render_machines(
         kind = names.field_types.get((machine.entity, attribute), "").removesuffix("?")
         return f"{names.field(machine.entity, attribute)} = {names.value(kind, value)}"
 
+    def changed(path: str) -> str:
+        """Returns the machine that a change sets, or an empty string for a field."""
+        name = path.rpartition(".")[2]
+        return name if name in machines and ("." in path or not machines[name].entity) else ""
+
+    def change_text(path: str, value: str) -> str:
+        name = changed(path)
+        owner = path.rpartition(".")[0]
+        owner = "" if owner == "this" else owner
+        if language == "ko":
+            prefix = f"{owner}의 " if owner else ""
+            return f"{prefix}{names.show(name)} = {names.value(name, value)}"
+        return f"{owner}.{name} = {value}" if owner else f"{name} = {value}"
+
+    def every_text(change: Change) -> str:
+        member = change.path.partition(".")[2]
+        if member in machines:
+            shown = f"{names.show(member)} = {names.value(member, change.value)}" if language == "ko" else f"{member} = {change.value}"
+        else:
+            kind = names.field_types.get((change.entity, member), "").removesuffix("?")
+            shown = f"{names.field(change.entity, member)} = {names.value(kind, change.value)}"
+        if change.condition is None:
+            return f"모든 {names.show(change.entity)}: {shown}" if language == "ko" else f"every {change.entity}: {shown}"
+        if language == "ko":
+            return f"{names.show(change.entity)} {change.variable}마다 {korean_condition(conjuncts(change.condition), names)} {shown}"
+        return f"every {change.entity} {change.variable} where {english_condition(conjuncts(change.condition), names)}: {shown}"
+
     for machine in module.machines:
         if module.imported(machine.line):
             continue
@@ -507,6 +540,20 @@ def render_machines(
             shown = machine.counter_labels.get(counter) if language == "ko" else None
             limit = names.show(machine.counter_bounds[counter]) if counter in machine.counter_bounds else maximum
             lines.append(f"- {labels['counter']}: {shown or counter} (0 ~ {limit})")
+        entering: dict[tuple[str, str], list[str]] = {}
+        for other in module.machines:
+            if other.name == machine.name or module.imported(other.line):
+                continue
+            for transition in other.transitions:
+                values = [value for path, value in transition.updates if changed(path) == machine.name]
+                values += [change.value for change in transition.changes if change.path.partition(".")[2] == machine.name]
+                found = entering.setdefault((other.name, transition.event), [])
+                found += [value for value in values if value not in found]
+        for (name, event), values in entering.items():
+            if not values:
+                continue
+            source = f"{names.show(name)}의 '{event_text(machines[name], event)}'" if language == "ko" else f"{name}.{event}"
+            lines.append(f"- {labels['changed_by']}: {source} -> {', '.join(state_text(machine, value) for value in values)}")
         for event in machine.events:
             if event in machine.event_notes:
                 lines += [f"- {labels['event']}: {event_text(machine, event)}", f"  - {labels['why']}: {machine.event_notes[event]}"]
@@ -527,8 +574,11 @@ def render_machines(
                 for counter, operator, amount in transition.effects
             )
             effects_note = f" ({labels['counter']}: {effects})" if effects else ""
-            updates = ", ".join(update_text(machine, path, value) for path, value in transition.updates)
+            updates = ", ".join(update_text(machine, path, value) for path, value in transition.updates if not changed(path))
             effects_note += f" ({labels['update']}: {updates})" if updates else ""
+            others = [change_text(path, value) for path, value in transition.updates if changed(path)]
+            others += [every_text(change) for change in transition.changes]
+            effects_note += f" ({labels['also_changes']}: {', '.join(others)})" if others else ""
             after_note = f" ({labels['after']}: {transition.after})" if transition.after else ""
             if language == "ko":
                 subject = f"'{event}'" + ("이" if has_final_consonant(event) else "가")

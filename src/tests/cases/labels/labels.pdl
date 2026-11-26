@@ -1,0 +1,65 @@
+module labels
+
+actor Labeler, Reviewer
+
+Photo key (id) passive { id: Text }
+scope Photo 3
+
+Labeling of Photo : {Unlabeled, Labeled} init Unlabeled cyclic
+Example of Photo : {Absent, Chosen} init Absent cyclic
+Guide : {Draft, Published} init Draft cyclic
+
+Labeling.Assign @Labeler {
+    Labeling = Unlabeled => Labeling' = Labeled
+    else reject
+}
+Labeling.Remove @Labeler {
+    Labeling = Labeled & this.Example = Chosen => Labeling' = Unlabeled & this.Example' = Absent & Guide' = Draft
+    Labeling = Labeled & this.Example = Absent => Labeling' = Unlabeled
+    else reject
+}
+Example.Choose @Reviewer {
+    Example = Absent & this.Labeling = Labeled => (all p in Photo: p != this => p.Example' = Absent) & Example' = Chosen
+    else reject
+}
+Example.Drop @Reviewer {
+    Example = Chosen => Example' = Absent & Guide' = Draft
+    else reject
+}
+Guide.Publish @Reviewer {
+    Guide = Draft & (some p in Photo: p.Example = Chosen) => Guide' = Published
+    else reject
+}
+Guide.Withdraw @Reviewer {
+    Guide = Published => Guide' = Draft
+    else reject
+}
+
+inv example_has_label: all p in Photo: p.Example = Chosen => p.Labeling = Labeled
+inv one_example: all a in Photo: all b in Photo: a.Example = Chosen & b.Example = Chosen => a = b
+inv published_has_example: Guide = Published => (some p in Photo: p.Example = Chosen)
+
+text {
+    module "라벨 검수"
+    Labeler "라벨 작업자"
+    Reviewer "검수자"
+    Photo "사진" why "라벨을 붙일 사진 한 장이다."
+    Labeling "라벨" why "사진에 붙인 라벨의 상태이다."
+    Labeling.Unlabeled "라벨 없음"
+    Labeling.Labeled "라벨 있음"
+    Labeling.Assign "지정" why "작업자가 사진에 라벨을 붙인다."
+    Labeling.Remove "삭제" why "라벨을 지우면 그 사진은 예시에서도 빠지고, 예시가 빠지면 안내서를 내린다."
+    Example "예시" why "작업 안내서에 싣는 대표 사진인지를 나타낸다."
+    Example.Absent "예시 아님"
+    Example.Chosen "예시"
+    Example.Choose "선정" why "검수자가 사진 한 장을 예시로 고르면 다른 사진은 모두 예시에서 빠진다."
+    Example.Drop "해제" why "예시를 해제하면 게시한 안내서도 내린다."
+    Guide "안내서" why "예시 사진을 싣는 작업 안내서이다."
+    Guide.Draft "작성 중"
+    Guide.Published "게시됨"
+    Guide.Publish "게시" why "예시가 있어야 안내서를 게시한다."
+    Guide.Withdraw "내림" why "검수자가 게시한 안내서를 내린다."
+    example_has_label why "예시 사진에는 항상 라벨이 있다."
+    one_example why "예시 사진은 한 장을 넘지 않는다."
+    published_has_example why "게시한 안내서에는 항상 예시가 있다."
+}

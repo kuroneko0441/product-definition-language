@@ -12,7 +12,7 @@ from .ground import expand, quantifiers, terms
 from .kernel import Action, Assign, Increase, Update
 from .solver import Block, TransitionSystem, Undecided, conflicting_laws, find_world
 from .project import Plan, beside, referenced_unknowns, statement_assumptions, union, unverified
-from .syntax import PdlSyntaxError, parse
+from .syntax import PdlSyntaxError, parse, source_states
 from .model import (
     TIME_ACTOR,
     And,
@@ -421,6 +421,7 @@ def formula_names(formulas: list[Formula]) -> set[str]:
 
 def machine_names(machine: Machine) -> set[str]:
     conditions = [condition for item in (*machine.transitions, *machine.handlings) for condition in item.conditions]
+    conditions += [change.condition for item in machine.transitions for change in item.changes if change.condition is not None]
     return formula_names(conditions) | set(machine.counter_bounds.values())
 
 
@@ -1007,7 +1008,70 @@ def transition_outcome(transition: Transition) -> tuple:
     for counter, operator, amount in transition.effects:
         changes.setdefault(counter, []).append((operator, amount))
     counters = tuple(sorted((counter, tuple(steps)) for counter, steps in changes.items()))
-    return transition.target, counters, tuple(dict(transition.updates).items())
+    return transition.target, counters, tuple(sorted(dict(transition.updates).items()))
+
+
+def flattened(formula: Formula) -> list[Formula]:
+    return [part for operand in formula.operands for part in flattened(operand)] if isinstance(formula, And) else [formula]
+
+
+def entering(machines: list[Machine]) -> dict[str, set[tuple[str, str]]]:
+    """Returns for each machine the edges that the changes in clauses of the other machines add to its states."""
+    known = {machine.name: machine for machine in machines}
+    edges: dict[str, set[tuple[str, str]]] = {}
+    for machine in machines:
+        for transition in machine.transitions:
+            for name, value in transition.updates:
+                other = known.get(name)
+                if other is None or name == machine.name:
+                    continue
+                sources = list(other.states)
+                for part in (part for condition in transition.conditions for part in flattened(condition)):
+                    chosen = source_states(part, other)
+                    if chosen is not None:
+                        sources = [state for state in sources if state in chosen]
+                edges.setdefault(name, set()).update((state, value) for state in sources)
+    return edges
+
+
+def possible(machine: Machine, transition: Transition, index: Index) -> bool:
+    conditions = [Atom(machine.name, "=", transition.source), *transition.conditions]
+    variables = guard_enums(conditions, index)
+    assignments = worlds(index, variables)
+    if assignments is not None:
+        return any(all(condition_holds(condition, assignment, index) for condition in conditions) for assignment in assignments)
+    try:
+        return solve(index, variables, And(conditions)) is not None
+    except Undecided:
+        return True
+
+
+def check_changes(machine: Machine, index: Index, reported: set[int]) -> list[Finding]:
+    findings = []
+    for transition in machine.transitions:
+        if transition.line in reported:
+            continue
+        values: dict[str, list[str]] = {}
+        for name, value in transition.updates:
+            found = values.setdefault(name, [])
+            if value not in found:
+                found.append(value)
+        if machine.name in values and transition.target not in values[machine.name]:
+            values[machine.name].insert(0, transition.target)
+        clashes = [(name, found) for name, found in values.items() if len(found) > 1]
+        if not clashes or not possible(machine, transition, index):
+            continue
+        reported.add(transition.line)
+        name, found = clashes[0]
+        findings.append(
+            Finding(
+                "CONTRADICTION",
+                f"the changes of the clause set {name} to {listed(found)} in one step",
+                transition.line,
+                subject=(machine.name, transition.event, name),
+            )
+        )
+    return findings
 
 
 def agrees(world: dict[str, str], assignment: dict[str, str]) -> bool:
@@ -1049,6 +1113,9 @@ def check_guards(
                 )
             elif len({transition_outcome(transition) for transition in group}) > 1:
                 changed = "counters" if len({transition_outcome(transition)[1] for transition in group}) > 1 else "fields"
+                written = {name for transition in group for name, _ in transition.updates}
+                if changed == "fields" and written & index.machines.keys():
+                    changed = "fields or other machines"
                 findings.append(
                     Finding("CONTRADICTION", f"{label} changes the {changed} in different ways", line, subject=subject)
                 )
@@ -1122,7 +1189,8 @@ def check_guards(
     return findings
 
 
-def check_machine(machine: Machine, index: Index) -> list[Finding]:
+def check_machine(machine: Machine, index: Index, entered: set[tuple[str, str]] | None = None) -> list[Finding]:
+    entered = entered or set()
     findings = []
     states = set(machine.states)
     events = set(machine.events)
@@ -1148,6 +1216,7 @@ def check_machine(machine: Machine, index: Index) -> list[Finding]:
     grouped: dict[tuple[str, str], list[Transition]] = {}
     unlimited: set[int] = set()
     for transition in machine.transitions:
+        noted = len(findings)
         label = f"{transition.source} -> {transition.target} on {transition.event}"
         owner = (name, transition.source, transition.event, transition.target)
         valid = True
@@ -1216,6 +1285,9 @@ def check_machine(machine: Machine, index: Index) -> list[Finding]:
                         subject=(*owner, counter),
                     )
                 )
+        # The copies that expansion splits one clause into repeat the findings of its first copy.
+        if transition.variant:
+            del findings[noted:]
         if valid:
             forward.setdefault(transition.source, set()).add(transition.target)
             backward.setdefault(transition.target, set()).add(transition.source)
@@ -1261,6 +1333,9 @@ def check_machine(machine: Machine, index: Index) -> list[Finding]:
                 )
     findings.extend(check_guards(machine, grouped, else_covered, index, guarded_handlings))
     handled |= set(guarded_handlings)
+    for source, target in entered:
+        forward.setdefault(source, set()).add(target)
+        backward.setdefault(target, set()).add(source)
     if machine.initial in states:
         reachable = reachable_from(machine.initial, forward)
         for state in machine.states:
@@ -1391,9 +1466,11 @@ def check_system(module: Module, index: Index) -> list[Finding]:
         facts = [formula for formula, enums in index.invariant_terms if enums and enums <= chosen]
         return sorted(chosen - interesting), [*facts, *formulas]
 
+    edges = entering(machines)
     for machine in machines:
         for transition in machine.transitions:
-            written = [(name, Assign(value)) for name, value in transition.updates if name in mutable]
+            others = {other.name for other in machines} - {machine.name}
+            written = [(name, Assign(value)) for name, value in transition.updates if name in mutable or name in others]
             changed = {machine.name, *(counter for counter, _, _ in transition.effects), *(name for name, _ in written)}
             variables = guard_enums(transition.conditions, index) - interesting
             for *_, enums in (*mixed, *pruning):
@@ -1403,7 +1480,7 @@ def check_system(module: Module, index: Index) -> list[Finding]:
             if key not in known_worlds:
                 known_worlds[key] = worlds(index, variables) if variables else [{}]
             scope = known_worlds[key]
-            if scope is None:
+            if scope is None and not transition.variant:
                 findings.append(
                     Finding(
                         "TOO_LARGE",
@@ -1413,6 +1490,7 @@ def check_system(module: Module, index: Index) -> list[Finding]:
                         subject=(machine.name, transition.source, transition.event, transition.target),
                     )
                 )
+            if scope is None:
                 scope = [{}]
             updates: list[tuple[str, Update]] = [(machine.name, Assign(transition.target)), *written]
             for counter, operator, amount in transition.effects:
@@ -1515,6 +1593,8 @@ def check_system(module: Module, index: Index) -> list[Finding]:
             forward: dict[str, set[str]] = {}
             for transition in machine.transitions:
                 forward.setdefault(transition.source, set()).add(transition.target)
+            for source, target in edges.get(machine.name, ()):
+                forward.setdefault(source, set()).add(target)
             for state in machine.states:
                 if machine.replica or module.imported(machine.line) or state not in reachable_from(machine.initial, forward):
                     continue
@@ -1626,6 +1706,9 @@ def check_system(module: Module, index: Index) -> list[Finding]:
         for transition in machine.transitions:
             forward.setdefault(transition.source, set()).add(transition.target)
             backward.setdefault(transition.target, set()).add(transition.source)
+        for source, target in edges.get(machine.name, ()):
+            forward.setdefault(source, set()).add(target)
+            backward.setdefault(target, set()).add(source)
         statically = reachable_from(machine.initial, forward)
         reached = {config[number] for config in seen}
         for state in machine.states:
@@ -1932,9 +2015,13 @@ def check_assertions(module: Module, index: Index) -> list[Finding]:
 
 def check_machines(module: Module, index: Index) -> list[Finding]:
     findings = []
+    edges = entering(module.machines)
+    reported: set[int] = set()
     for machine in module.machines:
+        if not module.imported(machine.line):
+            findings.extend(check_changes(machine, index, reported))
         if not machine.replica and not module.imported(machine.line):
-            findings.extend(check_machine(machine, index))
+            findings.extend(check_machine(machine, index, edges.get(machine.name)))
             findings.extend(shared_stored_texts(machine.name, "states", machine.state_stored, machine.line))
     return findings
 
@@ -2003,9 +2090,10 @@ def check_joint_scenarios(module: Module, index: Index) -> list[Finding]:
             world = {**fields, **states, **{counter: str(value) for counter, value in counters.items()}}
             outcome, transition = scenario_step(machine, states[machine_name], event, world, index)
             if transition is not None:
+                for name, value in transition.updates:
+                    (states if name in states else fields)[name] = value
                 states[machine_name] = transition.target
                 apply_effects(transition, counters)
-                fields.update(transition.updates)
             elif outcome != "ignored":
                 findings.append(
                     Finding(

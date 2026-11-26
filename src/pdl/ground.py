@@ -1,6 +1,7 @@
 """Expansion of entity instances, paths, and quantifiers into formulas over finite variables."""
 
 from dataclasses import dataclass, replace
+from itertools import product
 from typing import assert_never
 
 from .model import (
@@ -49,6 +50,21 @@ def truth(value: bool) -> Formula:
 
 def conjunction(parts: list[Formula]) -> Formula:
     return parts[0] if len(parts) == 1 else And(parts)
+
+
+def decided(formula: Formula) -> bool | None:
+    if isinstance(formula, Not):
+        inner = decided(formula.operand)
+        return None if inner is None else not inner
+    if isinstance(formula, Implies):
+        return decided(Or([Not(formula.premise), formula.conclusion]))
+    if isinstance(formula, (And, Or)):
+        deciding = isinstance(formula, Or)
+        parts = [decided(operand) for operand in formula.operands]
+        if deciding in parts:
+            return deciding
+        return None if None in parts else not deciding
+    return None
 
 
 def terms(formula: Formula) -> list[str]:
@@ -108,11 +124,18 @@ class Expander:
         for constant in module.constants:
             self.constants.setdefault(constant.name, constant)
         self.globals = set(self.enums) | set(self.constants)
+        self.unbound: dict[str, Machine] = {}
         for machine in module.machines:
             if machine.entity in self.atoms:
                 self.bound.setdefault(machine.entity, {})[machine.name] = machine
             else:
                 self.globals |= {machine.name, *machine.counters}
+                self.unbound.setdefault(machine.name, machine)
+        # The definitions keep an imported machine that the checks leave out, so a change to it is still refused as read-only.
+        self.machine_lines: dict[str, int] = {}
+        for kind, name, line in module.definitions:
+            if kind == "machine":
+                self.machine_lines.setdefault(name, line)
         self.variables: dict[str, EnumDefinition] = {}
         self.rigid: list[str] = []
         self.mutable: dict[str, str] = {}
@@ -312,24 +335,109 @@ class Expander:
     ) -> list[Formula]:
         return [self.formula(formula, environment, line, owner) for formula in formulas]
 
+    def foreign(self, name: str, line: int) -> bool:
+        declared = self.machine_lines.get(name)
+        return declared is not None and self.module.locate(declared)[0] != self.module.locate(line)[0]
+
+    def target(self, path: str, environment: dict[str, Leaf], line: int) -> tuple[Leaf, bool]:
+        """Returns the variable that a change sets and whether it holds the state of a machine."""
+        if "." not in path:
+            machine = self.unbound.get(path)
+            if machine is not None:
+                return Leaf("var", path, path, tuple(machine.states)), True
+            owner = next((entity for entity, machines in self.bound.items() if path in machines), None)
+            if owner is not None:
+                message = f"{path} belongs to entity {owner}, so a clause sets the copy of an instance, such as this.{path}"
+                raise ExpansionError(message, path)
+            if any(path in machine.counters for machine in self.module.machines):
+                raise ExpansionError(f"counter {path} belongs to another machine, so a clause cannot set it", path)
+            raise ExpansionError(f"{path} is not a machine, so a clause cannot set it", path)
+        cases = self.expand_term(path, environment, line)
+        conditions, leaf = cases[0]
+        if len(cases) > 1 or conditions or leaf.kind != "var":
+            raise ExpansionError(f"{path} is not a field of this or of an entity instance", path)
+        if leaf.type == "counter":
+            raise ExpansionError(f"{path} is a counter, which only a clause of its own machine sets", path)
+        entity, _, name = leaf.type.partition(".")
+        if name in self.bound.get(entity, {}):
+            return leaf, True
+        if leaf.text not in self.mutable:
+            raise ExpansionError(f"{path} is not a var field, so a clause cannot set it", path)
+        return leaf, False
+
+    def change(self, path: str, value: str, environment: dict[str, Leaf], line: int) -> tuple[str, str]:
+        name = path.rpartition(".")[2]
+        refused = f"{path} is refused, because machine {name} is imported and a module changes only the machines it declares"
+        try:
+            leaf, machine = self.target(path, environment, line)
+        except ExpansionError:
+            if self.foreign(name, line):
+                raise ExpansionError(refused, path) from None
+            raise
+        if machine and self.foreign(name, line):
+            raise ExpansionError(refused, path)
+        if value not in leaf.domain:
+            raise ExpansionError(f"{value} is not a {'state' if machine else 'value'} of {path}", path, value)
+        return leaf.text, value
+
     def updates(
         self, transition: Transition, environment: dict[str, Leaf], owner: tuple[str, ...]
     ) -> list[tuple[str, str]]:
         resolved = []
         for path, value in transition.updates:
             try:
-                cases = self.expand_term(path, environment, transition.line)
-                conditions, leaf = cases[0]
-                if len(cases) > 1 or conditions or leaf.kind != "var":
-                    raise ExpansionError(f"{path} is not a field of this or of an entity instance", path)
-                if leaf.text not in self.mutable:
-                    raise ExpansionError(f"{path} is not a var field, so a clause cannot set it", path)
-                if value not in leaf.domain:
-                    raise ExpansionError(f"{value} is not a value of {path}", path, value)
-                resolved.append((leaf.text, value))
+                resolved.append(self.change(path, value, environment, transition.line))
             except ExpansionError as error:
                 self.problems.append(("UNDEFINED", str(error), transition.line, (*owner, *error.subject)))
         return resolved
+
+    def every(
+        self, transition: Transition, environment: dict[str, Leaf], owner: tuple[str, ...]
+    ) -> tuple[list[tuple[str, str]], list[tuple[Formula, tuple[str, str]]]]:
+        """Returns the assignments of the changes for every instance that hold in any case and those that hold under a condition."""
+        certain: list[tuple[str, str]] = []
+        conditional: list[tuple[Formula, tuple[str, str]]] = []
+        for change in transition.changes:
+            try:
+                if change.entity not in self.atoms:
+                    reason = "has no scope" if change.entity in self.entities else "is not defined"
+                    raise ExpansionError(f"entity {change.entity} of the change {reason}", change.entity)
+                for atom in self.atoms[change.entity]:
+                    inner = {**environment, change.variable: Leaf("const", atom, change.entity)}
+                    assignment = self.change(change.path, change.value, inner, transition.line)
+                    condition = truth(True) if change.condition is None else self.expand(change.condition, inner, transition.line)
+                    holds = decided(condition)
+                    if holds is None:
+                        conditional.append((condition, assignment))
+                    elif holds:
+                        certain.append(assignment)
+            except ExpansionError as error:
+                self.problems.append(("UNDEFINED", str(error), transition.line, (*owner, *error.subject)))
+        return certain, conditional
+
+    def transitions(
+        self, machine: Machine, transition: Transition, environment: dict[str, Leaf], prefix: str
+    ) -> list[Transition]:
+        name = prefix + machine.name
+        owner = (name, transition.source, transition.event, transition.target)
+        certain, conditional = self.every(transition, environment, owner)
+        base = replace(
+            transition,
+            conditions=self.formulas(transition.conditions, environment, transition.line, owner),
+            updates=[*self.updates(transition, environment, owner), *certain],
+            effects=[
+                (prefix + counter if counter in machine.counters else counter, operator, amount)
+                for counter, operator, amount in transition.effects
+            ],
+        )
+        copies = []
+        for variant, chosen in enumerate(product((True, False), repeat=len(conditional))):
+            guard = [condition if taken else Not(condition) for (condition, _), taken in zip(conditional, chosen)]
+            updates = [*base.updates, *(assignment for (_, assignment), taken in zip(conditional, chosen) if taken)]
+            reached = [value for variable, value in updates if variable == name]
+            target = reached[0] if transition.stays and reached else base.target
+            copies.append(replace(base, conditions=[*base.conditions, *guard], updates=updates, target=target, variant=variant))
+        return copies
 
     def machine(self, machine: Machine, atom: str, replica: bool) -> Machine:
         prefix = f"{atom}." if atom else ""
@@ -354,23 +462,9 @@ class Expander:
             counters={prefix + counter: self.maximum(machine, counter) for counter in machine.counters},
             counter_bounds={prefix + counter: constant for counter, constant in machine.counter_bounds.items()},
             transitions=[
-                replace(
-                    transition,
-                    conditions=self.formulas(
-                        transition.conditions,
-                        environment,
-                        transition.line,
-                        (name, transition.source, transition.event, transition.target),
-                    ),
-                    updates=self.updates(
-                        transition, environment, (name, transition.source, transition.event, transition.target)
-                    ),
-                    effects=[
-                        (prefix + counter if counter in machine.counters else counter, operator, amount)
-                        for counter, operator, amount in transition.effects
-                    ],
-                )
+                copy
                 for transition in machine.transitions
+                for copy in self.transitions(machine, transition, environment, prefix)
             ],
             handlings=[
                 replace(

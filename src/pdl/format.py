@@ -136,11 +136,15 @@ class Writer:
     def outcome(self, machine: Machine, item: Transition | Handling) -> str:
         if isinstance(item, Handling):
             return item.kind
-        moves = item.target != item.source or not (item.effects or item.updates)
+        moves = item.target != item.source or not (item.stays or item.effects or item.updates)
         updates = [f"{machine.name}' = {item.target}"] if moves else []
         for counter, operator, amount in item.effects:
             updates.append(f"{counter}' = {amount}" if operator == "=" else f"{counter}' = {counter} + {amount}")
         updates += [f"{path}' = {value}" for path, value in item.updates]
+        for number, change in enumerate(item.changes, start=1):
+            condition = "" if change.condition is None else f"{formula_source(change.condition, PRECEDENCE[Implies] + 1)} => "
+            text = f"all {change.variable} in {change.entity}: {condition}{change.path}' = {change.value}"
+            updates.append(text if number == len(item.changes) else f"({text})")
         return " & ".join(updates)
 
     def machine(self, machine: Machine) -> None:

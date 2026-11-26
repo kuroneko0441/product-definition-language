@@ -57,7 +57,7 @@ The declarations mean:
 
 An imported machine keeps the states, events, clauses, counters, and display text that its file gives it, and the importing module reads it like its own machine:
 
-- An imported machine is read-only. An event block or a counter declaration for it in the importing module is a syntax error, while a run may replay its events and a `fair` statement may name one.
+- An imported machine is read-only. An event block or a counter declaration for it in the importing module is a syntax error, and a clause that sets it is `UNDEFINED`, while a run may replay its events and a `fair` statement may name one.
 - The checks of a module include an imported machine when a formula, a run, a `fair` statement, or a computed value of the module names the machine or one of its counters, or when the guard of another included imported machine or an included imported `assume` reads it. They also include the imported constants that these read. The checks leave out every other imported machine and constant.
 - An included imported machine constrains the reachable states, so an invariant, a property, an unreachable state, or a trap of the importing module is checked against what the imported machine does. The findings about the imported machine itself, such as an unhandled event, an unreachable state, or an overflow of its counter, belong to the module that declares it.
 - The `assume` statements of an imported file apply to the checks of the importing module once they include a machine of that file, and their own findings belong to that file. When the assumptions of several imported files cannot hold together, the importing module reports a `CONTRADICTION` at its first `import` and checks without the imported assumptions. The invariants and properties of the imported file stay with that file.
@@ -92,11 +92,19 @@ The parts mean:
 - `init` names the initial state, and `final` lists the states where the machine ends. `cyclic` marks a machine that returns to its initial state instead of ending. A final state rejects every event that no clause of it names.
 - `else reject` or `else ignore` at the end of the declaration, with an optional `assuming` list, is the `else` clause of every event of the machine that has no `else` clause of its own.
 - `<Machine>.<Counter> : 0..<max>` declares a counter of the machine, which starts at 0. The maximum is a number or a constant, and the machine is declared before its counters. A formula reads a counter by its name alone, so two machines of one module cannot share a counter name.
-- `<Machine>.<Event> @<actors> { … }` declares an event and the actors or permissions that cause it. One event changes one machine.
+- `<Machine>.<Event> @<actors> { … }` declares an event and the actors or permissions that cause it. An event belongs to one machine, and a clause of it may also set other machines of the module.
 - A clause is `<guard> => <outcome>`. The conjuncts of the guard that compare only the machine itself, with `=`, `!=`, `in`, and any combination of them under `|`, `&`, and `!`, name the states that the clause leaves, and a clause without such a conjunct leaves every state.
-- `<Machine>' = <State>` in the outcome names the next state, and a clause without it stays in its state.
-- `<Counter>' = <n>` sets a counter, and `<Counter>' = <Counter> + <n>` raises it.
+- The outcome is a list of changes joined with `&`.
+- `<Machine>' = <State>` in the outcome names the next state, and a clause without it stays in its state unless another change of the clause sets the copy of the machine that the clause belongs to.
+- `<Counter>' = <n>` sets a counter, and `<Counter>' = <Counter> + <n>` raises it. A clause sets only the counters of its own machine.
 - `this.<field>' = <Value>` sets a `var` field of the instance, and `<Instance>.<field>' = <Value>` sets a `var` field of a named instance.
+- `<Other>' = <State>` sets another machine of the module that belongs to no entity.
+- `this.<Machine>' = <State>` and `<Instance>.<Machine>' = <State>` set the copy of a machine of an entity that belongs to the instance or to a named instance, such as `Order2`. Inside an event of the machine itself, `this.<Machine>' = <State>` means the same as `<Machine>' = <State>`.
+- `all x in <Entity>: x.<Machine>' = <State>` and `all x in <Entity>: x.<field>' = <Value>` apply one change to every instance of a scoped entity, and `all x in <Entity>: <formula> => x.<Machine>' = <State>` applies it to every instance for which the formula holds. The formula may name `x`, `this`, and anything that a guard reads. `∀` is an alias of `all`, and `some` cannot start a change.
+- A change for every instance holds a single change and extends as far to the right as it can, like a quantifier in a formula, so it takes parentheses when another change follows it, and a quantifier inside its condition takes parentheses too.
+- The changes of a clause happen in one step, and the guard and every condition of a change read the state before the step.
+- Two changes of one clause that set one variable to different values are a `CONTRADICTION`, which includes a change for every instance that reaches `this` while the clause sets its own machine to another state. When the overlap depends on a condition, the checker reports it only if some case satisfies the guard and the conditions together. Setting one variable twice to the same value is allowed.
+- A change that sets another machine counts for that machine as a transition from each state that the guard and the condition of the change allow, so a state that only another event sets is reachable.
 - `reject` and `ignore` as the outcome declare that the event changes nothing. `else reject` or `else ignore` covers every case that no other clause names.
 - `@<actors>` after a clause replaces the actors of the event for that clause. A `reject` or `ignore` clause changes nothing, so it names no actors.
 - `assuming <unknowns>` after a clause names the unknowns that it depends on, and the generated sentence marks the assumption.
@@ -106,6 +114,23 @@ The parts mean:
 ```
 Recognition.Expire @time { Recognition = Requested => Recognition' = Failed as expire }
 text { Recognition.Expire.expire after "요청 후 10분" }
+```
+
+The following machine keeps at most one replay run marked as the baseline, because marking one run unmarks every other run in the same step:
+
+```
+Run key (id) passive { id: Text }
+scope Run 3
+Baseline of Run : {No, Yes} init No cyclic
+Baseline.Set @Operator {
+    Baseline = No => (all r in Run: r != this => r.Baseline' = No) & Baseline' = Yes
+    else reject
+}
+Baseline.Clear @Operator {
+    Baseline = Yes => Baseline' = No
+    else reject
+}
+inv one_baseline: all a in Run: all b in Run: a.Baseline = Yes & b.Baseline = Yes => a = b
 ```
 
 ## Instances and paths
@@ -250,7 +275,7 @@ The forms mean:
 - The conjuncts after the start state give values to enums and constants. The run is replayed once for every world that satisfies them, and it passes only when every replay passes.
 - A run of several machines writes each event as `<Machine>.<Event>` and names a state for each machine at the start.
 
-A guard that reads a constant is false in a run that gives the constant no value. A run of several machines cannot name the copy of one instance.
+A guard that reads a constant is false in a run that gives the constant no value, and so is the condition of a change that reads a value that the run does not give, so the run refuses the event. A run of several machines cannot name the copy of one instance.
 
 ## Views and computed values
 
@@ -376,9 +401,9 @@ A design file reaches no level. `pdl build` writes a document that lists the lin
 A finding is one hole or one note that the compiler reports about a module, with a kind, a source file and line, and a message. A blocking finding fails the build. The blocking kinds at the default required level are:
 
 - `SYNTAX`: the module or a file it imports does not follow this reference.
-- `UNDEFINED`: a name is used but not defined, a clause sets a field without the `var` mark, a value is outside the set of a field, or a `fair` statement names an event whose guard reads a free value.
+- `UNDEFINED`: a name is used but not defined, a clause sets a field without the `var` mark, a counter of another machine, or an imported machine, a value is outside the set of a field, or a `fair` statement names an event whose guard reads a free value.
 - `DUPLICATE`: a name or enum value is defined twice.
-- `CONTRADICTION`: two rules or two clauses give different outcomes for the same case, the assumptions exclude every case, or two laws cannot hold together.
+- `CONTRADICTION`: two rules or two clauses give different outcomes for the same case, two changes of one clause set one variable to different values, the assumptions exclude every case, or two laws cannot hold together.
 - `UNCOVERED`: a combination of actor, action, entity, and condition world, or a state, event, and guard world, has no rule.
 - `OWNERLESS`: a transition has no actor.
 - `INAPPLICABLE`: a rule applies an action to an actor or entity that the action declaration excludes.

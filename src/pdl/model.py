@@ -123,6 +123,17 @@ class Rule:
 
 
 @dataclass
+class Change:
+    """A change that a clause applies to every instance of an entity for which its condition holds."""
+
+    variable: str
+    entity: str
+    path: str
+    value: str
+    condition: "Formula | None" = None
+
+
+@dataclass
 class Transition:
     line: int
     source: str
@@ -135,6 +146,11 @@ class Transition:
     effects: list[tuple[str, str, int]] = field(default_factory=list)
     after: str = ""
     updates: list[tuple[str, str]] = field(default_factory=list)
+    changes: list[Change] = field(default_factory=list)
+    # A clause that names no next state of its own machine stays, unless one of its changes reaches its own copy.
+    stays: bool = False
+    # Expansion splits a clause with undecided conditional changes into copies that share its line and differ in this number.
+    variant: int = 0
 
     @property
     def actor(self) -> str:

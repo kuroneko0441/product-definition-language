@@ -13,6 +13,7 @@ from .model import (
     Atom,
     Call,
     Can,
+    Change,
     Constant,
     Declaration,
     Derivation,
@@ -97,6 +98,7 @@ class Clause:
     target: str = ""
     effects: list[tuple[str, str, int]] = field(default_factory=list)
     updates: list[tuple[str, str]] = field(default_factory=list)
+    changes: list[Change] = field(default_factory=list)
     actors: list[str] | None = None
     assumes: list[str] = field(default_factory=list)
     tag: str = ""
@@ -568,6 +570,25 @@ class Parser:
         return token.value
 
     def update(self, clause: Clause, machine: str) -> None:
+        token = self.peek()
+        line = clause.line if token is None else token.line
+        if self.at("some"):
+            raise PdlSyntaxError(line, "a change applies to every instance that all names, so a change cannot start with some")
+        if self.at("all"):
+            clause.changes.append(self.every_change())
+            following = self.peek()
+            if following is not None and self.at("&"):
+                raise PdlSyntaxError(
+                    following.line,
+                    "a change for every instance extends to the end of the outcome, so it takes parentheses when another change follows it",
+                )
+            return
+        if self.accept("("):
+            if not self.at("all"):
+                raise PdlSyntaxError(line, "parentheses in an outcome hold a change for every instance, which starts with all")
+            clause.changes.append(self.every_change())
+            self.expect(")")
+            return
         name = self.path()
         self.expect("'")
         self.expect("=")
@@ -583,7 +604,44 @@ class Parser:
         elif is_number(value):
             clause.effects.append((name, "=", int(value)))
         else:
-            raise PdlSyntaxError(clause.line, f"{name}' must be a number or {name} plus a number")
+            clause.updates.append((name, value))
+
+    def at_change(self) -> bool:
+        offset = 0
+        while (token := self.peek(offset)) is not None and token.kind == "word":
+            if self.at("'", offset + 1):
+                return True
+            if not self.at(".", offset + 1):
+                return False
+            offset += 2
+        return False
+
+    def every_change(self) -> Change:
+        line = self.expect("all").line
+        variable = self.word()
+        self.expect("in")
+        entity = self.word()
+        self.expect(":")
+        nested = (
+            "a change for every instance holds a single change, so it cannot hold another change for every instance,"
+            " and a quantifier in its condition takes parentheses"
+        )
+        condition = None
+        if not self.at_change():
+            if self.at("all") or self.at("some"):
+                raise PdlSyntaxError(line, nested)
+            condition = self.disjunction()
+            self.expect("=>")
+        if self.at("all") or self.at("some"):
+            raise PdlSyntaxError(line, nested)
+        path = self.path()
+        if path.split(".")[0] != variable or path.count(".") != 1:
+            raise PdlSyntaxError(
+                line, f"the change of all {variable} in {entity} sets a machine or a field of {variable}, written as {variable}.<name>"
+            )
+        self.expect("'")
+        self.expect("=")
+        return Change(variable, entity, path, self.word(), condition)
 
     def entity(self, module: Module, line: int, name: str) -> None:
         key = self.parenthesized_words() if self.accept("key") else []
@@ -898,11 +956,22 @@ class Parser:
                 placed.append(handling)
             return
         actors = block.actors if clause.actors is None else clause.actors
+        target = clause.target
+        updates = []
+        for path, value in clause.updates:
+            if path in machine.counters:
+                raise PdlSyntaxError(clause.line, f"{path}' must be a number or {path} plus a number")
+            if machine.entity and path == f"this.{machine.name}" and target in ("", value):
+                target = value
+            else:
+                updates.append((path, value))
         for state in machine.states if sources is None else sources:
             transition = Transition(
-                clause.line, state, clause.target or state, block.event, actors, "", clause.assumes, conditions, clause.effects
+                clause.line, state, target or state, block.event, actors, "", clause.assumes, conditions, clause.effects
             )
-            transition.updates = clause.updates
+            transition.updates = updates
+            transition.changes = clause.changes
+            transition.stays = not target
             machine.transitions.append(transition)
             placed.append(transition)
 
