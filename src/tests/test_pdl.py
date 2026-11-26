@@ -1984,6 +1984,7 @@ class DesignTest(unittest.TestCase):
     def test_a_link_to_a_name_that_no_module_defines_is_a_hole(self):
         for statement, part in (
             ("screen S @Ghost {}", "Ghost that opens screen S is neither an actor nor a permission"),
+            ("screen S @time {}", "time that opens screen S is neither an actor nor a permission"),
             ("screen S { shows Item.weight }", "Item.weight shown by screen S is not a field"),
             ("screen S { shows Ghost.id }", "Ghost.id shown by screen S is not a field"),
             ("screen S { shows Item.id.length }", "Item.id.length shown by screen S is not a field"),
@@ -2207,6 +2208,99 @@ class PermissionTest(unittest.TestCase):
             (Path("b.pdl"), parse_module("module b\nactor Approve\n")),
         ]
         self.assertEqual([f.kind for f in compare(modules) if f.blocking], ["INCONSISTENT"])
+
+
+RECOGNITION = """
+module recognition
+actor Staff
+Recognition : {Requested, Done, Failed} init Requested final {Done, Failed}
+Recognition.Finish @Staff {
+    Recognition = Requested => Recognition' = Done
+    else ignore
+}
+Recognition.Expire @time {
+    Recognition = Requested => Recognition' = Failed as expire
+    else ignore
+}
+text {
+    Recognition.Expire.expire after "요청 후 10분"
+}
+"""
+UNLIMITED = "happens as time passes but gives no time limit, so tag the clause and give it after in the text block"
+
+
+class TimeActorTest(unittest.TestCase):
+    def findings(self, text: str) -> list[tuple[str, str]]:
+        return [(f.kind, f.message) for f in check(parse_module(text))]
+
+    def test_time_causes_a_transition_without_a_declaration(self):
+        self.assertEqual(self.findings(RECOGNITION), [])
+        beside = RECOGNITION.replace("@time {", "@time, Staff {")
+        self.assertEqual(self.findings(beside), [])
+        clause = RECOGNITION.replace("@time {", "@Staff {").replace("Failed as expire", "Failed @time as expire")
+        self.assertEqual(self.findings(clause), [])
+
+    def test_a_transition_of_time_needs_a_time_limit(self):
+        unlimited = RECOGNITION.replace('    Recognition.Expire.expire after "요청 후 10분"\n', "")
+        findings = check(parse_module(unlimited))
+        self.assertEqual(
+            [(f.kind, f.line, f.level, f.blocking, f.message) for f in findings],
+            [("MISSING", 10, "poc", True, f"Requested -> Failed on Expire {UNLIMITED}")],
+        )
+        beside = unlimited.replace("@time {", "@Staff, time {")
+        self.assertEqual(self.findings(beside), [("MISSING", f"Requested -> Failed on Expire {UNLIMITED}")])
+
+    def test_a_clause_of_time_is_reported_once_for_every_instance_and_state(self):
+        text = (
+            "module m\nexternal Hook\nPhoto key (id) passive { id: Text }\nscope Photo 2\n"
+            "Recognition of Photo : {Requested, Retrying, Failed} init Requested final {Failed}\n"
+            "Recognition.Retry @Hook {\nRecognition = Requested => Recognition' = Retrying\nelse ignore\n}\n"
+            "Recognition.Expire @time {\nRecognition in {Requested, Retrying} => Recognition' = Failed\nelse ignore\n}\n"
+        )
+        missing = [(f.kind, f.line, f.message) for f in check(parse_module(text)) if f.kind == "MISSING"]
+        self.assertEqual(missing, [("MISSING", 11, f"Requested -> Failed on Expire {UNLIMITED}")])
+
+    def test_nothing_else_takes_the_name_time(self):
+        message = "time is the reserved actor for the passing of time, so nothing else takes the name"
+        for statement in (
+            "actor time",
+            "external Hook, time",
+            "permission time",
+            "action time",
+            "term time",
+            "time : {A, B}",
+            "time passive { id: Text }",
+            "time : {A, B} init A final {B}",
+            "const time: 1..2",
+            'unknown value time { provisional "1" source "s" verified yes }',
+        ):
+            with self.assertRaises(PdlSyntaxError, msg=statement) as raised:
+                parse_module(f"module m\n{statement}\n")
+            self.assertEqual((raised.exception.line, raised.exception.message), (2, message), statement)
+        self.assertEqual(self.findings("module m\nE passive { time: Timestamp }\n"), [])
+
+    def test_time_is_not_a_declared_actor(self):
+        for text in (
+            "module m\nactor X\naction Do\nR {}\npermit time Do R\n",
+            "module m\nactor X\naction Do by (time)\nR {}\npermit X Do R\n",
+            MEMBERSHIP.replace("@Read", "@time"),
+        ):
+            self.assertIn("UNDEFINED", [kind for kind, _ in self.findings(text)], text)
+
+    def test_the_document_names_the_passing_of_time(self):
+        module = parse_module(RECOGNITION.replace("@time {", "@time, Staff {"))
+        korean = render(module, check(module))
+        self.assertIn("    Requested --> Failed: Expire (시간 경과, Staff)", korean)
+        self.assertIn("(주체: 시간 경과, Staff) (제한 시간: 요청 후 10분)", korean)
+        english = render(module, check(module), "en")
+        self.assertIn("    Requested --> Failed: Expire (the passing of time, Staff)", english)
+        self.assertIn("(actor: the passing of time, Staff) (time limit: 요청 후 10분)", english)
+
+    def test_time_prints_back_unchanged(self):
+        for text in (RECOGNITION, RECOGNITION.replace("Failed as expire", "Failed @time, Staff as expire")):
+            printed = to_text(parse_module(text))
+            self.assertIn("@time", printed)
+            self.assertEqual(to_text(parse_module(printed)), printed)
 
 
 class ReferenceTest(unittest.TestCase):

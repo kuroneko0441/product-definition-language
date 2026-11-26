@@ -93,6 +93,12 @@ The parts mean:
 - `@<actors>` after a clause replaces the actors of the event for that clause. A `reject` or `ignore` clause changes nothing, so it names no actors.
 - `assuming <unknowns>` after a clause names the unknowns that it depends on, and the generated sentence marks the assumption.
 - `as <tag>` after a clause names it, so that the `text` block can attach a rationale or a time limit to it.
+- `time` is a reserved actor that needs no declaration. It stands for a transition that happens as time passes with no actor behind it, such as a request that counts as failed when no result arrives in time. Its clause carries a tag and an `after` in the `text` block. `time` cannot open a screen, and nothing else can be named `time`.
+
+```
+Recognition.Expire @time { Recognition = Requested => Recognition' = Failed as expire }
+text { Recognition.Expire.expire after "요청 후 10분" }
+```
 
 ## Instances and paths
 
@@ -379,7 +385,7 @@ A finding is one hole or one note that the compiler reports about a module, with
 - `UNKNOWN_STRUCTURE`: the model structure is undecided.
 - `UNKNOWN_VALUE`: an unknown value has no provisional decision.
 - `MISSING_SOURCE`: an unknown has no source.
-- `MISSING`: a required part, such as an initial state, is absent.
+- `MISSING`: a required part, such as an initial state or the time limit of a clause that `time` causes, is absent.
 - `TOO_LARGE`: a check that only enumeration can run would pass the enumeration limit and was not run.
 - `INCONSISTENT`: two modules of one plan define a name in conflicting ways.
 

@@ -14,6 +14,7 @@ from .solver import Block, TransitionSystem, Undecided, conflicting_laws, find_w
 from .project import Plan, beside, referenced_unknowns, statement_assumptions, union, unverified
 from .syntax import PdlSyntaxError, parse
 from .model import (
+    TIME_ACTOR,
     And,
     Atom,
     Call,
@@ -1051,6 +1052,7 @@ def check_machine(machine: Machine, index: Index) -> list[Finding]:
     backward: dict[str, set[str]] = {}
     targets: dict[tuple[str, str], set[str]] = {}
     grouped: dict[tuple[str, str], list[Transition]] = {}
+    unlimited: set[int] = set()
     for transition in machine.transitions:
         label = f"{transition.source} -> {transition.target} on {transition.event}"
         owner = (name, transition.source, transition.event, transition.target)
@@ -1075,7 +1077,7 @@ def check_machine(machine: Machine, index: Index) -> list[Finding]:
         if not transition.actors:
             findings.append(Finding("OWNERLESS", f"{label} has no actor", transition.line, subject=owner))
         for actor in transition.actors:
-            if actor not in index.actors | index.permissions:
+            if actor not in index.actors | index.permissions | {TIME_ACTOR}:
                 findings.append(
                     Finding(
                         "UNDEFINED",
@@ -1084,6 +1086,11 @@ def check_machine(machine: Machine, index: Index) -> list[Finding]:
                         subject=(*owner, actor),
                     )
                 )
+        # The transitions of one clause share its line, so the clause is reported once.
+        if TIME_ACTOR in transition.actors and not transition.after and transition.line not in unlimited:
+            unlimited.add(transition.line)
+            message = f"{label} happens as time passes but gives no time limit, so tag the clause and give it after in the text block"
+            findings.append(Finding("MISSING", message, transition.line, subject=owner))
         for condition in transition.conditions:
             findings.extend(check_condition(condition, index, transition.line, owner))
         for counter, operator, amount in transition.effects:

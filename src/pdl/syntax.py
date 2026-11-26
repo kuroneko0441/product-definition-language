@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import NamedTuple, TypeVar
 
 from .model import (
+    TIME_ACTOR,
     And,
     Assertion,
     Atom,
@@ -826,6 +827,9 @@ class Parser:
             self.texts.append(entry)
 
     def finish(self, module: Module) -> None:
+        for _, name, line in module.definitions:
+            if name == TIME_ACTOR:
+                raise PdlSyntaxError(line, f"{name} is the reserved actor for the passing of time, so nothing else takes the name")
         machines = {}
         for machine in module.machines:
             machines.setdefault(machine.name, machine)

@@ -5,6 +5,7 @@ from itertools import product
 from .checks import Finding, Index, achieved, base_type, guard_enums, row_entities, rule_matches, triple_outcomes
 from .ground import expand
 from .model import (
+    TIME_ACTOR,
     Design,
     Link,
     Machine,
@@ -69,6 +70,7 @@ LABELS = {
         "first_value": "처음 값",
         "update": "값 변경",
         "after": "제한 시간",
+        "time_actor": "시간 경과",
         "stored": "저장값",
         "basic_types": "기본 자료형은 Text(글자), Int(정수), Decimal(소수), Money(금액), Bool(참 또는 거짓), Timestamp(시각), Duration(기간), Day(일), Week(주), Month(월)이다. 시간 값은 next(다음), before(이전), month_of(일이 속한 월)로 계산하고, 자료형 뒤의 물음표는 비어 있을 수 있음을, list는 여러 개를 뜻한다.",
         "formulas": "식",
@@ -150,6 +152,7 @@ LABELS = {
         "first_value": "starts as",
         "update": "sets",
         "after": "time limit",
+        "time_actor": "the passing of time",
         "stored": "Stored text",
         "basic_types": "Basic types are Text, Int, Decimal, Money, Bool, Timestamp, Duration, Day, Week, and Month.",
         "formulas": "Formulas",
@@ -251,6 +254,8 @@ def term_text(term: Term) -> str:
 
 
 def owner_text(name: str, module: Module, names: Names, language: str) -> str:
+    if name == TIME_ACTOR:
+        return LABELS[language]["time_actor"]
     if not any(declaration.kind == "permission" and declaration.name == name for declaration in module.declarations):
         return names.show(name)
     if language == "ko":

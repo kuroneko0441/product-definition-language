@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Union
 
+TIME_ACTOR = "time"
+
 
 def is_number(text: str) -> bool:
     return text.isascii() and text.isdigit()
