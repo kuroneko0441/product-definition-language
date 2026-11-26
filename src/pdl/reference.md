@@ -119,6 +119,19 @@ The parts mean:
 - `this` names the instance of the copy inside its clauses, the entity of a `permit` or `forbid` rule inside its condition, and the first instance in a run of the machine.
 - A formula cannot read a field of a basic type or a `list` field.
 
+A state or a computed value that exists once for each pair of things, such as a decision for each photo and model version or a score for each replay run and truth row, belongs to an entity of the pair. The key and the `fixed` fields of the entity name the two things, and the machine or the `derive` is declared on the entity:
+
+```
+Audit key (photo, version) passive {
+    photo: Photo fixed
+    version: ModelVersion fixed
+}
+scope Audit 2
+Decision of Audit : {Pending, Rejected} init Pending cyclic
+```
+
+Each instance of `Audit` stands for one pair, so the copy of `Decision` that belongs to it holds the decision for one photo and one version.
+
 ## Permissions
 
 A rule is a tuple of an actor, an action, and an entity, with a condition:
@@ -237,8 +250,9 @@ derive Total of Settlement : Money from SettlementRow, Adjustment.amount
 The statements mean:
 
 - `derive … from <Enum> mixed <Value>` defines a status of an entity that is computed from the enum values of its linked rows. The status takes the given extra value when the rows differ.
-- `derive … : <Type> from <sources>` declares a value of an entity that is computed and not stored. It names the type and the entities, fields, and other computed values that the value is computed from.
-- A source of a computed value is linked to the entity by a field in either direction.
+- `derive … : <Type> from <sources>` declares a value of an entity that is computed and not stored. It names the type and the entities, fields, machines, and other computed values that the value is computed from.
+- The type of a computed value is a built-in type, an enum, or an entity, with `?` for a value that can be absent.
+- A source of a computed value is linked to the entity by a field in either direction. A machine of an entity is linked through that entity, and a machine that belongs to no entity needs no link.
 - `screen <Name> of <Entity> shows <items> @<openers>` inside a module is the earlier form of a screen. The compiler still accepts it and reports `DEPRECATED`, because a screen belongs in a design file.
 
 A computed value states its inputs and never its calculation, because calculation logic is outside the scope of the language.

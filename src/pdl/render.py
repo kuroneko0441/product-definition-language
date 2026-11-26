@@ -2,7 +2,7 @@
 
 from itertools import product
 
-from .checks import Finding, Index, achieved, guard_enums, row_entities, rule_matches, triple_outcomes
+from .checks import Finding, Index, achieved, base_type, guard_enums, row_entities, rule_matches, triple_outcomes
 from .ground import expand
 from .model import (
     Design,
@@ -314,9 +314,10 @@ def render_views(module: Module, labels: dict[str, str], names: Names, language:
                     shown = f"{names.show(owner)}의 {names.field(owner, attribute)}" if attribute else names.show(owner)
                     sources.append(shown if language == "ko" else source)
                 if language == "ko":
+                    kind = names.show(base_type(derivation.type)) + ("?" if derivation.type.endswith("?") else "")
                     lines.append(
                         f"- {attach(names.show(derivation.name), '은', '는')} {names.show(derivation.entity)}의 "
-                        f"계산값({derivation.type})이며 {', '.join(sources)}에서 계산한다.{note}"
+                        f"계산값({kind})이며 {', '.join(sources)}에서 계산한다.{note}"
                     )
                 else:
                     lines.append(

@@ -721,7 +721,7 @@ class Parser:
         self.expect("of")
         entity = self.word()
         if self.accept(":"):
-            derivation = Derivation(line, name, entity, "", "", type=self.word())
+            derivation = Derivation(line, name, entity, "", "", type=self.word() + ("?" if self.accept("?") else ""))
             self.expect("from")
             derivation.sources = [self.path()]
             while self.accept(","):

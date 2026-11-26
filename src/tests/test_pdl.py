@@ -1659,12 +1659,47 @@ class SyntaxTest(unittest.TestCase):
         for statement, part in (
             ("derive Total of Bill : Money from Other.amount", "is not linked to Bill"),
             ("derive Total of Bill : Money from Line.missing", "is not a field"),
-            ("derive Total of Bill : Money from Ghost", "is not an entity, a field, or a computed value"),
+            ("derive Total of Bill : Money from Ghost", "is not an entity, a field, a computed value, or a machine"),
             ("derive Total of Bill : Cash from Line.amount", "type Cash of Total is not defined"),
             ("derive Total of Bill : Money from Net\nderive Net of Bill : Money from Total", "is computed from itself"),
         ):
             messages = [f.message for f in check(syntax.parse_module(base + statement + "\n")) if f.kind == "UNDEFINED"]
             self.assertTrue(any(part in message for message in messages), statement)
+        self.assertEqual(to_text(module), to_text(syntax.parse_module(to_text(module))))
+
+    def test_a_computed_value_takes_an_entity_type_and_an_optional_mark(self):
+        base = "module m\nLevel : {Low, High}\nPhoto passive { taken_on: Day }\nRun passive { photo: Photo }\n"
+        for kind in ("Photo", "Photo?", "Money?", "Level?"):
+            self.assertEqual(self.kinds(base + f"derive Picked of Run : {kind} from Run\n"), Counter(), kind)
+        messages = [f.message for f in check(syntax.parse_module(base + "derive Picked of Run : Cash? from Run\n"))]
+        self.assertIn("type Cash? of Picked is not defined", messages)
+
+    def test_a_computed_value_reads_a_machine_of_its_entity_or_a_linked_one(self):
+        base = (
+            "module m\nPhoto passive { taken_on: Day }\nAudit key (photo) passive { photo: Photo fixed }\nOther passive {}\n"
+            "scope Audit 2\nscope Other 1\nDecision of Audit : {Pending, Rejected} init Pending cyclic\nMood of Other : {Calm, Upset} init Calm cyclic\n"
+            "Light : {Off, On} init Off cyclic\n"
+        )
+        for name, statement, expected in (
+            ("Cause", "derive Cause of Audit : Text from Decision", []),
+            ("Seen", "derive Seen of Photo : Bool from Decision", []),
+            ("Glow", "derive Glow of Photo : Bool from Light", []),
+            ("Stray", "derive Stray of Photo : Bool from Mood", ["source Mood of Stray is not linked to Photo by a field"]),
+            ("Lost", "derive Lost of Photo : Bool from Ghost", ["source Ghost of Lost is not an entity, a field, a computed value, or a machine"]),
+        ):
+            findings = check(syntax.parse_module(base + statement + "\n"))
+            self.assertEqual([f.message for f in findings if f.subject[:1] == (name,)], expected, statement)
+
+    def test_a_computed_value_of_an_entity_type_reads_as_its_label(self):
+        text = (
+            "module m\nPhoto passive {}\nAudit key (photo) passive { photo: Photo fixed }\n"
+            "Decision of Audit : {Pending, Rejected} init Pending cyclic\nderive Picked of Audit : Photo? from Decision\n"
+            'text { Photo "사진" Audit "검수" Decision "판정" Picked "선택 사진" }\n'
+        )
+        module = syntax.parse_module(text)
+        self.assertIn("- 선택 사진은 검수의 계산값(사진?)이며 판정에서 계산한다.", render(module, check(module)))
+        self.assertIn("- Picked of Audit is a computed Photo? from Decision.", render(module, check(module), "en"))
+        self.assertIn("derive Picked of Audit : Photo? from Decision\n", to_text(module))
         self.assertEqual(to_text(module), to_text(syntax.parse_module(to_text(module))))
 
 
@@ -2253,6 +2288,18 @@ class ReferenceTest(unittest.TestCase):
         findings = check(syntax.parse_module(example))
         self.assertEqual([f for f in findings if f.blocking], [])
 
+    def test_the_pair_entity_example_of_the_reference_builds_clean(self):
+        from pdl.reference import reference
+
+        section = reference().split("## Instances and paths", 1)[1].split("## Permissions", 1)[0]
+        example = next(block for block in section.split("```")[1::2] if "key (photo, version)" in block)
+        context = "module m\nactor Reviewer\nPhoto passive {}\nModelVersion passive {}\n"
+        events = (
+            "Decision.Reject @Reviewer {\nDecision = Pending => Decision' = Rejected\nelse reject\n}\n"
+            "Decision.Reopen @Reviewer {\nDecision = Rejected => Decision' = Pending\nelse reject\n}\n"
+        )
+        self.assertEqual(check(syntax.parse_module(context + example + events)), [])
+
 
 class ConsistencyTest(unittest.TestCase):
     def kinds(self, *texts: str) -> Counter:
@@ -2276,6 +2323,11 @@ class ConsistencyTest(unittest.TestCase):
         other_key = "module b\nDoc key (title) {\nid: Text\ntitle: Text\n}\n"
         self.assertEqual(self.kinds(base, other_type), Counter({("INCONSISTENT", True): 1}))
         self.assertEqual(self.kinds(base, other_key), Counter({("INCONSISTENT", True): 1}))
+
+    def test_an_optional_mark_on_a_computed_value_that_differs_is_a_conflict(self):
+        derive = "module %s\nPhoto passive {}\nRun passive { photo: Photo }\nderive Picked of Run : %s from Run\n"
+        self.assertEqual(self.kinds(derive % ("a", "Photo"), derive % ("b", "Photo")), Counter())
+        self.assertEqual(self.kinds(derive % ("a", "Photo"), derive % ("b", "Photo?")), Counter({("INCONSISTENT", True): 1}))
 
     def test_one_name_in_two_categories_is_a_conflict_unless_one_is_a_term(self):
         entity = "module a\nDoc key (id) {\nid: Text\n}\n"

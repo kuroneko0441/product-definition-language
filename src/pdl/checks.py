@@ -621,10 +621,12 @@ def linked(index: Index, first: str, second: str) -> bool:
     return first == second or refers(first, second) or refers(second, first)
 
 
-def check_computed(derivation: Derivation, computed: dict[str, Derivation], index: Index) -> list[Finding]:
+def check_computed(
+    derivation: Derivation, computed: dict[str, Derivation], machines: dict[str, str], index: Index
+) -> list[Finding]:
     findings = []
     name = derivation.name
-    if derivation.type not in BUILTIN_TYPES and derivation.type not in index.enums:
+    if base_type(derivation.type) not in (*BUILTIN_TYPES, *index.enums, *index.entities):
         findings.append(
             Finding("UNDEFINED", f"type {derivation.type} of {name} is not defined", derivation.line, subject=(name, derivation.type))
         )
@@ -641,11 +643,15 @@ def check_computed(derivation: Derivation, computed: dict[str, Derivation], inde
         owner, _, attribute = source.partition(".")
         if source in computed:
             owner = computed[source].entity
+        elif source in machines:
+            owner = machines[source]
+            if not owner:
+                continue
         elif owner not in index.entities:
             findings.append(
                 Finding(
                     "UNDEFINED",
-                    f"source {source} of {name} is not an entity, a field, or a computed value",
+                    f"source {source} of {name} is not an entity, a field, a computed value, or a machine",
                     derivation.line,
                     subject=(name, source),
                 )
@@ -670,6 +676,8 @@ def check_views(module: Module, index: Index) -> list[Finding]:
     findings = []
     derived = {derivation.name for derivation in module.derivations}
     computed = {derivation.name: derivation for derivation in module.derivations if derivation.type}
+    # Expansion renames each copy of a machine of an entity to <instance>.<machine>, and a source names the machine.
+    machines = {machine.name.rpartition(".")[2]: machine.entity for machine in index.machines.values()}
     for derivation in module.derivations:
         enum = index.enums.get(derivation.source)
         if derivation.entity not in index.entities:
@@ -682,7 +690,7 @@ def check_views(module: Module, index: Index) -> list[Finding]:
                 )
             )
         if derivation.type:
-            findings.extend(check_computed(derivation, computed, index))
+            findings.extend(check_computed(derivation, computed, machines, index))
             continue
         if enum is None:
             findings.append(
