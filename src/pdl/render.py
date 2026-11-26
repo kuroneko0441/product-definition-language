@@ -18,11 +18,14 @@ from .model import (
     TIME_ACTOR,
     Change,
     Design,
+    Handling,
     Link,
     Machine,
     Module,
     Reference,
+    Request,
     Term,
+    Transition,
 )
 from .project import Plan, union
 from .syntax import conjuncts
@@ -137,6 +140,10 @@ LABELS = {
         "initial": "처음",
         "ignore": "무시한다",
         "reject": "받아들이지 않는다",
+        "accept": "받아들인다",
+        "requests": "요청",
+        "request_else": "그 밖에는",
+        "request_changes": "다음을 변경한다",
         "otherwise": "위에 적은 경우가 아니면 다음 사건은",
         "start": "시작",
         "events": "사건 순서",
@@ -221,6 +228,10 @@ LABELS = {
         "initial": "Initial state",
         "ignore": "ignored",
         "reject": "rejected",
+        "accept": "accepted",
+        "requests": "Requests",
+        "request_else": "Otherwise",
+        "request_changes": "changes",
         "otherwise": "Except for the cases above, these events are",
         "start": "Start",
         "events": "Event sequence",
@@ -307,9 +318,14 @@ def render_holders(module: Module, labels: dict[str, str], names: Names, languag
             if module.imported(machine.line):
                 continue
             for event in machine.events:
-                if any(event == t.event and permission.name in t.actors for t in machine.transitions):
+                if any(event == t.event and permission.name in t.actors for t in (*machine.transitions, *machine.handlings)):
                     event_label = machine.event_labels.get(event) or event
                     places.append(f"{names.show(machine.name)}의 '{event_label}'" if language == "ko" else f"{machine.name}.{event}")
+        for request in module.requests:
+            if module.imported(request.line):
+                continue
+            if any(permission.name in item.actors for item in (*request.transitions, *request.handlings)):
+                places.append(f"'{names.show(request.name)}'" if language == "ko" else request.name)
         places += [names.show(screen.name) for screen in module.screens if permission.name in screen.actors]
         grantors = [names.show(d.name) for d in module.declarations if permission.name in d.grants]
         if places:
@@ -462,12 +478,17 @@ def render_machines(
 ) -> list[str]:
     lines: list[str] = []
     machines = {machine.name: machine for machine in module.machines}
+    requests = [request for request in module.requests if not module.imported(request.line)]
 
     def state_text(machine: Machine, state: str) -> str:
         return machine.state_labels.get(state) or state if language == "ko" else state
 
     def event_text(machine: Machine, event: str) -> str:
         return machine.event_labels.get(event) or event if language == "ko" else event
+
+    def actor_text(actors: list[str]) -> str:
+        shown = ", ".join(owner_text(a, module, names, language) for a in actors) or "-"
+        return f" (주체: {shown})" if language == "ko" else f" (actor: {shown})"
 
     def update_text(machine: Machine, path: str, value: str) -> str:
         attribute = path.removeprefix("this.")
@@ -541,18 +562,21 @@ def render_machines(
             limit = names.show(machine.counter_bounds[counter]) if counter in machine.counter_bounds else maximum
             lines.append(f"- {labels['counter']}: {shown or counter} (0 ~ {limit})")
         entering: dict[tuple[str, str], list[str]] = {}
-        for other in module.machines:
-            if other.name == machine.name or module.imported(other.line):
-                continue
+        owners = [(other.name, other) for other in module.machines if other.name != machine.name and not module.imported(other.line)]
+        owners += [("", request) for request in requests]
+        for name, other in owners:
             for transition in other.transitions:
                 values = [value for path, value in transition.updates if changed(path) == machine.name]
                 values += [change.value for change in transition.changes if change.path.partition(".")[2] == machine.name]
-                found = entering.setdefault((other.name, transition.event), [])
+                found = entering.setdefault((name, transition.event), [])
                 found += [value for value in values if value not in found]
         for (name, event), values in entering.items():
             if not values:
                 continue
-            source = f"{names.show(name)}의 '{event_text(machines[name], event)}'" if language == "ko" else f"{name}.{event}"
+            if not name:
+                source = f"'{names.show(event)}'" if language == "ko" else event
+            else:
+                source = f"{names.show(name)}의 '{event_text(machines[name], event)}'" if language == "ko" else f"{name}.{event}"
             lines.append(f"- {labels['changed_by']}: {source} -> {', '.join(state_text(machine, value) for value in values)}")
         for event in machine.events:
             if event in machine.event_notes:
@@ -594,13 +618,14 @@ def render_machines(
                 )
             if transition.why:
                 lines.append(f"  - {labels['why']}: {transition.why}")
-        otherwise: dict[str, list[str]] = {}
-        otherwise_assumes: dict[str, list[str]] = {}
+        otherwise: dict[tuple[str, tuple[str, ...]], list[str]] = {}
+        otherwise_assumes: dict[tuple[str, tuple[str, ...]], list[str]] = {}
         for handling in machine.handlings:
             event = event_text(machine, handling.event)
             if handling.state == "*" and not handling.conditions:
-                otherwise.setdefault(handling.kind, []).append(f"'{event}'")
-                known = otherwise_assumes.setdefault(handling.kind, [])
+                group = (handling.kind, tuple(handling.actors))
+                otherwise.setdefault(group, []).append(f"'{event}'")
+                known = otherwise_assumes.setdefault(group, [])
                 known.extend(name for name in handling.assumes if name not in known)
             else:
                 state = "*" if handling.state == "*" else state_text(machine, handling.state)
@@ -615,13 +640,19 @@ def render_machines(
                 lines.append(f"- '{state}' + '{event}': {labels[handling.kind]}{guard}{note}")
                 if handling.why:
                     lines.append(f"  - {labels['why']}: {handling.why}")
-        for kind, events in otherwise.items():
-            note = assumption_text(otherwise_assumes[kind], module, labels)
+        for (kind, actors), events in otherwise.items():
+            note = assumption_text(otherwise_assumes[(kind, actors)], module, labels)
+            if actors:
+                note = actor_text(list(actors)) + note
             lines.append(f"- {labels['otherwise']} {labels[kind]}: {', '.join(events)}{note}")
             lines += [
                 f"  - {labels['why']}: {handling.why}"
                 for handling in machine.handlings
-                if handling.kind == kind and handling.state == "*" and not handling.conditions and handling.why
+                if handling.kind == kind
+                and tuple(handling.actors) == actors
+                and handling.state == "*"
+                and not handling.conditions
+                and handling.why
             ]
         lines.append("")
     for scenario in module.scenarios:
@@ -645,7 +676,7 @@ def render_machines(
 
     for scenario in module.joint_scenarios:
         shown_events = ", ".join(
-            f"{names.show(name)}: {event_text(machines[name], event) if name in machines else event}"
+            f"{names.show(name)}: {event_text(machines[name], event) if name in machines else event}" if name else names.show(event)
             for name, event in scenario.events
         )
         lines += [
@@ -656,6 +687,45 @@ def render_machines(
             f"- {labels['expect']}: {joint_states(scenario.expect)}",
             "",
         ]
+
+    def request_sentence(request: Request, item: Transition | Handling) -> str:
+        otherwise = isinstance(item, Handling) and not item.conditions
+        if isinstance(item, Transition):
+            changes = [change_text(path, value) if changed(path) else f"{path} = {value}" for path, value in item.updates]
+            changes += [every_text(change) for change in item.changes]
+            joiner = ": " if language == "ko" else " "
+            outcome = f"{labels['request_changes']}{joiner}{', '.join(changes)}" if changes else labels["accept"]
+            after_note = f" ({labels['after']}: {item.after})" if item.after else ""
+            notes = actor_text(item.actors) + after_note
+        else:
+            changes = []
+            outcome = labels[item.kind]
+            notes = actor_text(item.actors) if item.kind == "accept" else ""
+        notes += assumption_text(item.assumes, module, labels)
+        if otherwise:
+            guard = labels["request_else"] + (" " if language == "ko" else ", ")
+        elif item.conditions and language == "ko":
+            guard = korean_condition(item.conditions, names) + " "
+        elif item.conditions:
+            guard = f"When {english_condition(item.conditions, names)}, "
+        else:
+            guard = ""
+        if language == "ko":
+            return f"- {guard}{outcome}.{notes}"
+        body = f"{request.name} {outcome}" if changes else f"{request.name} is {outcome}"
+        return f"- {guard}{body}.{notes}"
+
+    if requests:
+        lines += [f"## {labels['requests']}", ""]
+    for request in requests:
+        lines += [f"### {request.label if language == 'ko' and request.label else request.name}", ""]
+        if request.why:
+            lines += [request.why, ""]
+        for item in sorted([*request.transitions, *request.handlings], key=lambda item: item.line):
+            lines.append(request_sentence(request, item))
+            if item.why:
+                lines.append(f"  - {labels['why']}: {item.why}")
+        lines.append("")
     return lines
 
 

@@ -190,7 +190,8 @@ class TransitionSystem:
     def move(self, action: Action, before: Environment, after: Environment) -> list[Constraint]:
         values = self.encoder.enums
         constraints, world = self.block((action.free, [*action.facts, *action.guard]), before)
-        constraints.append(before[action.machine] == values[action.machine].index(action.origin.source))
+        if action.machine:
+            constraints.append(before[action.machine] == values[action.machine].index(action.origin.source))
         constraints += [self.encoder.encode(formula, {**after, **world}) for formula in action.after]
         changed: dict[str, Number] = {}
         for name, update in action.updates:

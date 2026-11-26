@@ -51,6 +51,7 @@ def union(modules: list[Module]) -> Module:
         merged.declarations += module.declarations
         merged.derivations += module.derivations
         merged.machines += module.machines
+        merged.requests += module.requests
         merged.unknowns += module.unknowns
         for entity in module.entities:
             whole = slices.get(entity.name)
@@ -93,6 +94,11 @@ def referenced_unknowns(module: Module) -> set[str]:
         if module.imported(machine.line):
             continue
         for item in (*machine.transitions, *machine.handlings):
+            referenced.update(item.assumes)
+    for request in module.requests:
+        if module.imported(request.line):
+            continue
+        for item in (*request.transitions, *request.handlings):
             referenced.update(item.assumes)
     return referenced
 
@@ -157,6 +163,8 @@ def collect(path: Path, module: Module) -> dict[str, Entry]:
             tuple(sorted(machine.state_stored.items())),
         )
         add(machine.name, machine.line, "machine", signature, machine.label)
+    for request in module.requests:
+        add(request.name, request.line, "event", (), request.label)
     for unknown in module.unknowns:
         signature = (
             unknown.policy,
@@ -202,6 +210,8 @@ def difference(category: str, left: tuple, right: tuple) -> str:
         parts = [f"{label} {a or 'none'} against {b or 'none'}" for label, a, b in zip(("policy", *UNKNOWN_COMPARED), left, right) if a != b]
     elif category == "design screen":
         parts.append("a plan defines a screen once")
+    elif category == "event":
+        parts.append("a plan defines an event once")
     elif left != right:
         parts.append("the definitions differ")
     return "; ".join(parts)
@@ -221,7 +231,9 @@ def unused(modules: list[tuple[Path, Module]], designs: list[tuple[Path, Design]
     assumed = {name for screen in screens for name in screen.assumes}
     for _, module in modules:
         required.update(actor for screen in module.screens for actor in screen.actors)
-        required.update(actor for machine in module.machines for item in machine.transitions for actor in item.actors)
+        own = [request for request in module.requests if not module.imported(request.line)]
+        for owner in (*module.machines, *own):
+            required.update(actor for item in (*owner.transitions, *owner.handlings) for actor in item.actors)
         assumed |= referenced_unknowns(module)
     findings: list[ProjectFinding] = []
     reported: set[str] = set()
@@ -250,17 +262,18 @@ def untriggered(modules: list[tuple[Path, Module]], designs: list[tuple[Path, De
     permissions = {d.name for _, module in modules for d in module.declarations if d.kind == "permission"}
     findings: list[ProjectFinding] = []
     for path, module in modules if designs else []:
-        for machine in module.machines:
-            if module.imported(machine.line):
-                continue
-            for item in machine.transitions:
-                name = f"{machine.name}.{item.event}"
+        owners = [(machine.name, machine) for machine in module.machines if not module.imported(machine.line)]
+        owners += [("", request) for request in module.requests if not module.imported(request.line)]
+        for machine, owner in owners:
+            for item in (*owner.transitions, *owner.handlings):
+                name = f"{machine}.{item.event}" if machine else item.event
                 if name in triggered or not permissions.intersection(item.actors):
                     continue
                 triggered.add(name)
                 source, line = module.locate(item.line)
                 message = f"no screen triggers {name}, which a permission causes"
-                findings.append(ProjectFinding("UNTRIGGERED", message, source or path, line, blocking=False, subject=(machine.name, item.event)))
+                subject = (machine, item.event) if machine else (item.event,)
+                findings.append(ProjectFinding("UNTRIGGERED", message, source or path, line, blocking=False, subject=subject))
     return findings
 
 
@@ -292,7 +305,9 @@ def compare(modules: list[tuple[Path, Module]], designs: list[tuple[Path, Design
                     )
                 )
                 continue
-            if difference(first.category, first.signature, entry.signature):
+            # A module that imports an event without a machine sees the definition of the file that declares it.
+            shared = entry.category == "event" and first.path.resolve() == entry.path.resolve()
+            if not shared and difference(first.category, first.signature, entry.signature):
                 findings.append(
                     ProjectFinding(
                         "INCONSISTENT",

@@ -136,6 +136,7 @@ class Change:
 @dataclass
 class Transition:
     line: int
+    # A clause of an event without a machine has no state, so its source and target are empty.
     source: str
     target: str
     event: str
@@ -166,6 +167,19 @@ class Handling:
     why: str = ""
     assumes: list[str] = field(default_factory=list)
     conditions: list["Formula"] = field(default_factory=list)
+    actors: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Request:
+    """An event that belongs to no machine, so its clauses change other machines and fields or nothing."""
+
+    line: int
+    name: str
+    transitions: list[Transition] = field(default_factory=list)
+    handlings: list[Handling] = field(default_factory=list)
+    label: str = ""
+    why: str = ""
 
 
 @dataclass
@@ -379,6 +393,7 @@ class Module:
     premises: list[Premise] = field(default_factory=list)
     assertions: list[Assertion] = field(default_factory=list)
     machines: list[Machine] = field(default_factory=list)
+    requests: list[Request] = field(default_factory=list)
     scenarios: list[Scenario] = field(default_factory=list)
     joint_scenarios: list[JointScenario] = field(default_factory=list)
     unknowns: list[Unknown] = field(default_factory=list)

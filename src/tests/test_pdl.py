@@ -2212,7 +2212,7 @@ class DesignSyntaxTest(unittest.TestCase):
             ("design d\n{\n", "holds only screens and a text block"),
             ("design d\nscreen S of E shows E.f\n", "expected '{'"),
             ("design d\nscreen S { hides E.f }\n", "takes shows, triggers, or assuming"),
-            ("design d\nscreen S { triggers Save }\n", "written as Machine.Event"),
+            ("design d\nscreen S { triggers Task.Save.Now }\n", "written as Machine.Event"),
             ("design d\nscreen S { shows E.f\n", "unexpected end of input"),
             ('design d\nscreen S { shows E.f }\ntext { S why "x" }\n', "S why, which it does not take"),
             ('design d\nscreen S { shows E.f }\ntext { S.E.f "필드" }\n', "S.E.f a label, which it does not take"),
@@ -3269,6 +3269,496 @@ class ImportedMachineTest(unittest.TestCase):
         parsed = plan.designs[0][1]
         self.assertEqual(check_design(parsed, beside(design)), [])
         self.assertIn("| 라벨의 'Review' | labels |", render_design(parsed, beside(design), []))
+
+
+POSES = """
+module poses
+permission PoseLabel, PoseReview, ReopenTask
+actor Labeler grants PoseLabel
+actor Lead grants PoseReview, ReopenTask
+Vertex : {Valid, Invalid}
+Flag : {No, Yes}
+Task key (id) passive { id: Text, picked: Flag }
+scope Task 2
+Flow of Task : {Waiting, Running, Done} init Waiting cyclic
+Lock of Task : {Free, Held} init Free cyclic
+Flow.Start @Labeler {
+    Flow = Waiting => Flow' = Running & this.Lock' = Held
+    else reject
+}
+Flow.Finish @Labeler {
+    Flow = Running => Flow' = Done & this.Lock' = Free
+    else reject
+}
+event BorderSnap @PoseLabel, PoseReview {
+    Vertex = Invalid => reject as bad_vertex
+    else accept
+}
+event ReopenFiltered @ReopenTask {
+    (all t in Task: t.picked = Yes => t.Flow in {Waiting, Done})
+        => all t in Task: t.picked = Yes => t.Flow' = Waiting
+    else reject
+}
+inv held_while_running: all t in Task: t.Lock = Held => t.Flow = Running
+"""
+POSES_TEXT = """text {
+    module "자세 라벨"
+    PoseLabel "자세 라벨"
+    PoseReview "자세 검수"
+    ReopenTask "작업 재개"
+    Vertex "꼭짓점"
+    Vertex.Invalid "유효하지 않음"
+    Task "작업"
+    Flow "흐름"
+    Flow.Waiting "대기"
+    BorderSnap "꼭짓점 맞춤" why "경계를 가장 가까운 꼭짓점에 맞춘다."
+    BorderSnap.bad_vertex why "꼭짓점이 잘못되면 맞추지 않는다."
+    ReopenFiltered "선택 작업 재개" why "고른 작업을 한꺼번에 대기로 되돌린다."
+}
+"""
+POSES_GUARD = "    (all t in Task: t.picked = Yes => t.Flow in {Waiting, Done})\n        => all"
+GATE = """
+module gate
+actor Keeper
+Gate : {Closed, Open} init Closed cyclic
+Gate.Close @Keeper {
+    Gate = Open => Gate' = Closed
+    else reject
+}
+event OpenGate @Keeper {
+    Gate = Closed => Gate' = Open
+    else reject
+}
+event Knock @Keeper {
+    Gate = Open => ignore
+    else accept
+}
+"""
+OPEN_GATE = "    Gate = Closed => Gate' = Open\n    else reject\n"
+EXPIRE = "event Expire @time {\n    Gate = Open => Gate' = Closed as expire\n    else ignore\n}\n"
+
+
+class RequestTest(unittest.TestCase):
+    def findings(self, text: str) -> list[tuple[str, str]]:
+        return [(f.kind, f.message) for f in check(parse_module(text))]
+
+    def error(self, text: str) -> str:
+        with self.assertRaises(PdlSyntaxError) as raised:
+            parse_module(text)
+        return raised.exception.message
+
+    def test_the_two_examples_build_clean(self):
+        self.assertEqual(self.findings(POSES), [])
+        self.assertEqual(self.findings(POSES + POSES_TEXT), [])
+        self.assertEqual(self.findings(GATE), [])
+        module = parse_module(POSES)
+        self.assertEqual([request.name for request in module.requests], ["BorderSnap", "ReopenFiltered"])
+        self.assertEqual([machine.name for machine in module.machines], ["Flow", "Lock"])
+
+    def test_the_clauses_cover_every_case_and_agree(self):
+        uncovered = GATE.replace(OPEN_GATE, "    Gate = Closed => Gate' = Open\n")
+        self.assertEqual(self.findings(uncovered), [("UNCOVERED", "OpenGate has no outcome when Gate=Open (1 combinations)")])
+        self.assertEqual([f.subject for f in check(parse_module(uncovered))], [("OpenGate",)])
+        clash = GATE.replace(OPEN_GATE, "    Gate = Closed => Gate' = Open\n    Gate in {Closed, Open} => reject\n")
+        self.assertEqual(self.findings(clash), [("CONTRADICTION", "OpenGate has conflicting outcomes when Gate=Closed (1 combinations)")])
+        refusing = GATE.replace("    Gate = Open => ignore\n    else accept\n", "    Gate = Open => ignore\n")
+        self.assertEqual(self.findings(refusing), [("UNCOVERED", "Knock has no outcome when Gate=Closed (1 combinations)")])
+        empty = GATE + "event Nothing @Keeper {\n}\n"
+        self.assertEqual(self.findings(empty), [("UNCOVERED", "Nothing has no outcome when any condition")])
+
+    def test_an_accepting_clause_names_a_defined_actor(self):
+        self.assertEqual(self.findings(GATE.replace("event Knock @Keeper {", "event Knock {")), [("OWNERLESS", "Knock has no actor")])
+        self.assertEqual([f.line for f in check(parse_module(GATE.replace("event Knock @Keeper {", "event Knock {")))], [15])
+        self.assertEqual(self.findings(GATE.replace("event OpenGate @Keeper {", "event OpenGate {")), [("OWNERLESS", "OpenGate has no actor")])
+        clause = GATE.replace("event OpenGate @Keeper {", "event OpenGate {").replace("Gate' = Open\n", "Gate' = Open @Keeper\n")
+        self.assertEqual(self.findings(clause), [])
+        undefined = self.findings(GATE.replace("event Knock @Keeper {", "event Knock @Ghost {"))
+        self.assertEqual(undefined, [("UNDEFINED", "Ghost in Knock is neither an actor nor a permission")])
+        for clause in ("Gate = Open => ignore @Keeper", "else reject @Keeper"):
+            with self.subTest(clause=clause):
+                self.assertIn("changes nothing, so it names no actor", self.error(GATE.replace("Gate = Open => ignore", clause)))
+        ownerless = POSES.replace("event ReopenFiltered @ReopenTask {", "event ReopenFiltered {")
+        self.assertEqual(self.findings(ownerless), [("OWNERLESS", "ReopenFiltered has no actor")])
+
+    def test_time_causes_an_event_with_a_time_limit(self):
+        self.assertEqual(self.findings(GATE + EXPIRE), [("MISSING", f"Expire {UNLIMITED}")])
+        limited = GATE + EXPIRE + 'text { Expire.expire after "열린 지 10분" }\n'
+        self.assertEqual(self.findings(limited), [])
+        self.assertEqual(parse_module(limited).requests[2].transitions[0].after, "열린 지 10분")
+
+    def test_an_event_without_a_machine_names_no_this_and_no_counter(self):
+        instance = "event BorderSnap belongs to no machine, so its clauses have no instance to name as this"
+        for clause in (
+            "this.picked = Yes => reject",
+            "Vertex = Invalid => all t in Task: t != this => t.Flow' = Done",
+            "Vertex = Invalid => this.Flow' = Done",
+        ):
+            with self.subTest(clause=clause):
+                self.assertEqual(self.error(POSES.replace("Vertex = Invalid => reject", clause)), instance)
+        counter = "event Count belongs to no machine, so its clauses set no counter"
+        for change in ("Tries' = 1", "Tries' = Tries + 1"):
+            with self.subTest(change=change):
+                text = GATE + "Gate.Tries : 0..2\nevent Count @Keeper {\n    Gate = Open => %s\n    else reject\n}\n" % change
+                self.assertEqual(self.error(text), counter)
+
+    def test_the_name_is_a_definition_of_the_module(self):
+        self.assertEqual(self.findings(GATE + "event Gate @Keeper {\n    else accept\n}\n"), [("DUPLICATE", "Gate is defined twice (line 4 and line 17)")])
+        self.assertEqual(self.findings(GATE + "event Knock @Keeper {\n    else accept\n}\n"), [("DUPLICATE", "Knock is defined twice (line 13 and line 17)")])
+        reserved = "time is the reserved actor for the passing of time, so nothing else takes the name"
+        self.assertEqual(self.error(GATE + "event time @Keeper {\n    else accept\n}\n"), reserved)
+
+    def test_a_guard_that_starts_with_a_quantifier_takes_parentheses(self):
+        bare = POSES.replace(POSES_GUARD, "    all t in Task: t.picked = Yes => t.Flow in {Waiting, Done}\n        => all")
+        message = "a quantifier extends as far to the right as it can, so a guard that starts with one takes parentheses"
+        self.assertEqual(self.error(bare), message)
+        machine = "Flow = Waiting => Flow' = Running & this.Lock' = Held"
+        self.assertEqual(self.error(POSES.replace(machine, "some t in Task: t.picked = Yes => Flow' = Running")), message)
+
+    def test_a_change_follows_the_rules_of_a_change_of_a_machine_clause(self):
+        twice = GATE.replace("Gate = Closed => Gate' = Open", "Gate = Closed => Gate' = Open & Gate' = Closed")
+        clash = [(f.kind, f.message, f.subject) for f in check(parse_module(twice)) if f.kind == "CONTRADICTION"]
+        self.assertEqual(clash, [("CONTRADICTION", "the changes of the clause set Gate to Open and Closed in one step", ("OpenGate", "Gate"))])
+        ghost = GATE.replace("Gate = Closed => Gate' = Open", "Gate = Closed => Gate' = Open & Ghost' = On")
+        self.assertEqual(self.findings(ghost), [("UNDEFINED", "Ghost is not a machine, so a clause cannot set it")])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base = GATE.replace("module gate", "module base").split("event OpenGate")[0]
+            (root / "base.pdl").write_text(base, encoding="utf-8")
+            main = 'module main\nimport "base.pdl"\nevent OpenGate @Keeper {\n' + OPEN_GATE + "}\n"
+            refused = "Gate is refused, because machine Gate is imported and a module changes only the machines it declares"
+            self.assertEqual([(f.kind, f.message) for f in check(parse_module(main, root / "main.pdl"))], [("UNDEFINED", refused)])
+            reading = main.replace("Gate' = Open", "accept")
+            self.assertEqual(check(parse_module(reading, root / "main.pdl")), [])
+            self.assertIn("Gate", [machine.name for machine in without_unread_imports(parse_module(reading, root / "main.pdl")).machines])
+
+    def test_the_bulk_change_keeps_the_invariant_because_it_changes_all_or_nothing(self):
+        request = expand(parse_module(POSES))[0].requests[1]
+        self.assertEqual([t.variant for t in request.transitions], [0, 1, 2, 3])
+        self.assertEqual([t.updates for t in request.transitions][0], [("Task1.Flow", "Waiting"), ("Task2.Flow", "Waiting")])
+        unguarded = POSES.replace(POSES_GUARD, "    => all")
+        findings = check(parse_module(unguarded))
+        self.assertEqual([f.kind for f in findings], ["INVARIANT_VIOLATED"])
+        self.assertEqual(findings[0].witness.path if findings[0].witness else [], ["Task1.Flow: Start", "ReopenFiltered"])
+        self.assertIn("fails after: Task1.Flow: Start -> ReopenFiltered (", findings[0].message)
+        for text in (POSES, unguarded):
+            listed = [(f.kind, f.line) for f in check(parse_module(text)) if f.kind in ("INVARIANT_VIOLATED", "UNREACHABLE")]
+            with mock.patch("pdl.checks.SYSTEM_LIMIT", 0):
+                solved = [(f.kind, f.line) for f in check(parse_module(text)) if f.kind in ("INVARIANT_VIOLATED", "UNREACHABLE")]
+            self.assertEqual(solved, listed, text[-80:])
+
+    def test_a_state_that_only_an_event_without_a_machine_enters_or_leaves_is_reachable(self):
+        module = expand(parse_module(GATE))[0]
+        self.assertEqual(entering(module.machines, module.requests), {"Gate": {("Closed", "Open")}})
+        self.assertEqual(entering(module.machines), {})
+        still = GATE.replace("Gate = Closed => Gate' = Open", "Gate = Closed => accept")
+        self.assertEqual(self.findings(still), [("UNREACHABLE", "state Open of Gate cannot be reached")])
+        self.assertNotIn("TRAP", [kind for kind, _ in self.findings(POSES)])
+        trapped = POSES.replace(POSES_GUARD + " t in Task: t.picked = Yes => t.Flow' = Waiting", "    => accept")
+        self.assertIn(("TRAP", "state Done of Task1.Flow cannot return to the initial state"), self.findings(trapped))
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 0):
+            self.assertEqual([kind for kind, _ in self.findings(GATE)], ["TOO_LARGE"])
+
+    def test_accept_keeps_a_machine_in_its_state(self):
+        stays = GATE.replace("    Gate = Open => Gate' = Closed\n    else reject\n", "    Gate = Open => Gate' = Closed\n    Gate = Closed => accept\n")
+        run = "run stays: Gate = Closed -> Close -> Gate = Closed\n"
+        self.assertEqual(self.findings(stays + run), [])
+        transition = parse_module(stays).machines[0].transitions[1]
+        self.assertEqual((transition.source, transition.target, transition.stays, transition.updates), ("Closed", "Closed", True, []))
+        otherwise = GATE.replace("Gate' = Closed\n    else reject", "Gate' = Closed\n    else accept")
+        self.assertEqual(self.findings(otherwise + run), [])
+        self.assertEqual([(h.kind, h.actors) for h in parse_module(otherwise).machines[0].handlings], [("accept", ["Keeper"])])
+        ownerless = otherwise.replace("Gate.Close @Keeper {", "Gate.Close {").replace("Gate' = Closed\n", "Gate' = Closed @Keeper\n")
+        self.assertEqual(self.findings(ownerless), [("OWNERLESS", "else accept on Close has no actor")])
+        for text, written in ((stays, "    Gate = Closed => accept\n"), (otherwise, "    else accept\n"), (ownerless, "    else accept\n")):
+            with self.subTest(written=written):
+                printed = to_text(parse_module(text))
+                self.assertIn(written, printed)
+                self.assertEqual(to_text(parse_module(printed)), printed)
+        self.assertIn("Gate.Close {\n    Gate = Open => Gate' = Closed @Keeper\n    else accept\n}", to_text(parse_module(ownerless)))
+        module = parse_module(otherwise)
+        self.assertIn("- 위에 적은 경우가 아니면 다음 사건은 받아들인다: 'Close' (주체: Keeper)", render(module, check(module)))
+        self.assertIn("- Except for the cases above, these events are accepted: 'Close' (actor: Keeper)", render(module, check(module), "en"))
+        self.assertIn("expected reject or ignore but found 'accept'", self.error(GATE.replace("init Closed cyclic", "init Closed cyclic else accept")))
+
+    def test_a_run_replays_an_event_without_a_machine(self):
+        for run, expected in (
+            ("run mixed: Gate = Closed -> OpenGate, Knock, Gate.Close, Knock -> Gate = Closed", []),
+            ("run bare: Gate = Closed -> Knock, OpenGate, Knock -> Gate = Open", []),
+            ("run refused: Gate = Open -> OpenGate -> Gate = Open", [("SCENARIO_FAILED", "scenario refused: OpenGate is not accepted (Gate=Open)")]),
+            ("run moved: Gate = Closed -> OpenGate -> Gate = Closed", [("SCENARIO_FAILED", "scenario moved ends with Gate is Open instead of Closed")]),
+            ("run single: Gate = Closed -> OpenGate, Close -> Gate = Closed", [("UNDEFINED", "scenario single: OpenGate is not an event of Gate")]),
+        ):
+            with self.subTest(run=run):
+                self.assertEqual(self.findings(GATE + run + "\n"), expected)
+        scenario = parse_module(GATE + "run bare: Gate = Closed -> Knock, OpenGate -> Gate = Open\n").joint_scenarios[0]
+        self.assertEqual(scenario.events, [("", "Knock"), ("", "OpenGate")])
+        message = "run wrong writes Close without a machine, which only an event without a machine allows"
+        self.assertEqual(self.error(GATE + "run wrong: Gate = Open -> Gate.Close, Close -> Gate = Closed\n"), message)
+        printed = to_text(parse_module(GATE + "run r: Gate = Closed -> OpenGate, Knock -> Gate = Open\n"))
+        self.assertIn("run r: Gate = Closed -> OpenGate, Knock -> Gate = Open\n", printed)
+        self.assertEqual(parse_module(printed).joint_scenarios[0].events, [("", "OpenGate"), ("", "Knock")])
+        module = parse_module(GATE + "run r: Gate = Closed -> OpenGate, Gate.Close -> Gate = Closed\n")
+        self.assertIn("- 사건 순서: OpenGate, Gate: Close", render(module, check(module)))
+
+    def test_a_guarded_refusal_wins_over_the_else_clause_in_a_run(self):
+        flagged = "module m\nactor X\nS : {On, Off}\nM : {A, B} init A final {B}\nM.Go @X {\nM = A & S = On => M' = B\nM = A & S = Off => reject\nelse ignore\n}\n"
+        self.assertEqual(self.findings(flagged + "run r: M = A & S = On -> Go -> M = B\n"), [])
+        self.assertEqual(self.findings(flagged + "run r: M = B -> Go -> M = B\n"), [])
+        failed = self.findings(flagged + "run r: M = A & S = Off -> Go -> M = A\n")
+        self.assertEqual(failed, [("SCENARIO_FAILED", "scenario r: Go is not accepted in A")])
+
+    def test_the_text_block_labels_an_event_without_a_machine_and_its_clauses(self):
+        module = parse_module(POSES + POSES_TEXT)
+        snap = module.requests[0]
+        self.assertEqual((snap.label, snap.why), ("꼭짓점 맞춤", "경계를 가장 가까운 꼭짓점에 맞춘다."))
+        self.assertEqual([(h.kind, h.why) for h in snap.handlings], [("reject", "꼭짓점이 잘못되면 맞추지 않는다."), ("accept", "")])
+        otherwise = parse_module(POSES + POSES_TEXT.replace("text {\n", 'text {\n    BorderSnap.else why "맞출 수 있다."\n'))
+        self.assertEqual([h.why for h in otherwise.requests[0].handlings], ["꼭짓점이 잘못되면 맞추지 않는다.", "맞출 수 있다."])
+        for entry, message in (
+            ('BorderSnap stored "x"', "which it does not take"),
+            ('BorderSnap mixed "x"', "which it does not take"),
+            ('BorderSnap.bad_vertex after "x"', "which it does not take"),
+            ('BorderSnap.bad_vertex "라벨"', "which it does not take"),
+            ('BorderSnap.Ghost why "x"', "text names BorderSnap.Ghost, which is not defined"),
+            ('BorderSnap.else.x why "x"', "text names BorderSnap.else.x, which is not defined"),
+        ):
+            with self.subTest(entry=entry):
+                self.assertIn(message, self.error(POSES + POSES_TEXT.replace("text {\n", "text {\n    %s\n" % entry)))
+        self.assertIn("text names OpenGate.else", self.error(GATE.replace(OPEN_GATE, "    Gate = Closed => Gate' = Open\n") + 'text { OpenGate.else why "x" }\n'))
+
+    def test_the_document_lists_the_events_without_a_machine(self):
+        module = parse_module(POSES + POSES_TEXT)
+        korean = render(module, check(module))
+        self.assertIn(
+            "## 요청\n\n### 꼭짓점 맞춤\n\n경계를 가장 가까운 꼭짓점에 맞춘다.\n\n"
+            "- 꼭짓점이 '유효하지 않음'일 때 받아들이지 않는다.\n  - 근거: 꼭짓점이 잘못되면 맞추지 않는다.\n"
+            "- 그 밖에는 받아들인다. (주체: 자세 라벨 권한을 가진 계정, 자세 검수 권한을 가진 계정)\n\n"
+            "### 선택 작업 재개\n\n고른 작업을 한꺼번에 대기로 되돌린다.\n\n"
+            "- `∀ t ∈ Task : t.picked = Yes ⇒ t.Flow ∈ {Waiting, Done}` 조건이 성립할 때 다음을 변경한다: "
+            "작업 t마다 t.picked가 'Yes'일 때 흐름 = 대기. (주체: 작업 재개 권한을 가진 계정)\n"
+            "- 그 밖에는 받아들이지 않는다.\n",
+            korean,
+        )
+        self.assertIn("- 다른 사건이 변경: '선택 작업 재개' -> 대기\n", korean)
+        self.assertIn("- 자세 라벨 (PoseLabel)\n  - 필요한 곳: '꼭짓점 맞춤'\n", korean)
+        self.assertIn("- 작업 재개 (ReopenTask)\n  - 필요한 곳: '선택 작업 재개'\n", korean)
+        english = render(module, check(module), "en")
+        self.assertIn(
+            "## Requests\n\n### BorderSnap\n\n경계를 가장 가까운 꼭짓점에 맞춘다.\n\n"
+            "- When Vertex is Invalid, BorderSnap is rejected.\n  - Rationale: 꼭짓점이 잘못되면 맞추지 않는다.\n"
+            "- Otherwise, BorderSnap is accepted. (actor: anyone holding PoseLabel, anyone holding PoseReview)\n",
+            english,
+        )
+        self.assertIn(
+            "- When `∀ t ∈ Task : t.picked = Yes ⇒ t.Flow ∈ {Waiting, Done}` holds, ReopenFiltered changes "
+            "every Task t where t.picked is Yes: Flow = Waiting. (actor: anyone holding ReopenTask)\n"
+            "- Otherwise, ReopenFiltered is rejected.\n",
+            english,
+        )
+        self.assertIn("- Changed by other events: ReopenFiltered -> Waiting\n", english)
+        self.assertIn("- PoseLabel\n  - Required by: BorderSnap\n", english)
+        timed = parse_module(GATE + EXPIRE + 'text { Expire.expire after "열린 지 10분" why "오래 열어 두지 않는다." }\n')
+        self.assertIn(
+            "- Gate가 'Open'일 때 다음을 변경한다: Gate = Closed. (주체: 시간 경과) (제한 시간: 열린 지 10분)\n  - 근거: 오래 열어 두지 않는다.\n",
+            render(timed, check(timed)),
+        )
+        self.assertNotIn("## 요청", render(parse_module(DOOR), []))
+
+    def test_a_design_file_triggers_an_event_without_a_machine(self):
+        design = 'design board\nscreen Snap @PoseLabel {\ntriggers BorderSnap, Flow.Start\n}\ntext { Snap.BorderSnap note "단추로 맞춘다." }\n'
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "poses.pdl").write_text(POSES + POSES_TEXT, encoding="utf-8")
+            (root / "board.pdl").write_text(design, encoding="utf-8")
+            parsed, findings = compile_text(design, root / "board.pdl")
+            self.assertEqual(findings, [])
+            assert isinstance(parsed, Design)
+            self.assertIn("| 꼭짓점 맞춤 | 자세 라벨 | 단추로 맞춘다. |", render_design(parsed, beside(root / "board.pdl"), []))
+            self.assertIn("| BorderSnap | poses | 단추로 맞춘다. |", render_design(parsed, beside(root / "board.pdl"), [], "en"))
+            printed = 'design board\n\nscreen Snap @PoseLabel {\n    triggers BorderSnap, Flow.Start\n}\n\ntext {\n    Snap.BorderSnap note "단추로 맞춘다."\n}\n'
+            self.assertEqual(to_text(parsed), printed)
+            ghost = "design board\nscreen S { triggers Ghost }\n"
+            _, findings = compile_text(ghost, root / "board.pdl")
+            self.assertEqual([(f.kind, f.message) for f in findings], [("UNDEFINED", "Ghost triggered by screen S is not an event without a machine")])
+        with self.assertRaises(PdlSyntaxError) as raised:
+            syntax.parse("design d\nscreen S { triggers A.B.C }\n")
+        self.assertIn("Machine.Event or as the name of an event without a machine, not A.B.C", raised.exception.message)
+
+    def test_the_plan_compares_events_without_a_machine(self):
+        poses = [(Path("poses.pdl"), parse_module(POSES))]
+        self.assertEqual(compare(poses), [])
+        without = parse_module(POSES.replace("event BorderSnap @PoseLabel, PoseReview {\n    Vertex = Invalid => reject as bad_vertex\n    else accept\n}\n", ""))
+        self.assertEqual([f.key for f in compare([(Path("poses.pdl"), without)])], ["UNREFERENCED:PoseLabel", "UNREFERENCED:PoseReview"])
+        empty, full = (syntax.parse(f"design d\nscreen S @PoseLabel {{ {links} }}\n") for links in ("", "triggers BorderSnap, ReopenFiltered"))
+        assert isinstance(empty, Design) and isinstance(full, Design)
+        self.assertEqual(
+            [(f.kind, f.line, f.key, f.message) for f in compare(poses, [(Path("d.pdl"), empty)])],
+            [
+                ("UNTRIGGERED", 22, "UNTRIGGERED:BorderSnap", "no screen triggers BorderSnap, which a permission causes"),
+                ("UNTRIGGERED", 25, "UNTRIGGERED:ReopenFiltered", "no screen triggers ReopenFiltered, which a permission causes"),
+            ],
+        )
+        self.assertEqual(compare(poses, [(Path("d.pdl"), full)]), [])
+        twice = "module %s\nactor X\nevent Snap @X {\n    else accept\n}\n"
+        modules = [(Path("a.pdl"), parse_module(twice % "a")), (Path("b.pdl"), parse_module(twice % "b"))]
+        self.assertEqual(
+            [(f.kind, f.path.name, f.message) for f in compare(modules)],
+            [("INCONSISTENT", "b.pdl", "event Snap differs from a.pdl:3: a plan defines an event once")],
+        )
+        kinds = [(Path("a.pdl"), parse_module(twice % "a")), (Path("b.pdl"), parse_module("module b\nSnap : {A, B}\n"))]
+        self.assertEqual([f.message for f in compare(kinds)], ["Snap is a enum here and a event at a.pdl:3"])
+        unknown = 'unknown value u { provisional "1" source "s" verified yes }\n'
+        assumed = GATE.replace("Gate = Closed => Gate' = Open", "Gate = Closed => Gate' = Open assuming u") + unknown
+        self.assertEqual(self.findings(assumed), [])
+        self.assertEqual(compare([(Path("gate.pdl"), parse_module(assumed))]), [])
+        self.assertEqual([f.key for f in compare([(Path("gate.pdl"), parse_module(GATE + unknown))])], ["UNREFERENCED:u"])
+        undeclared = GATE.replace("Gate = Closed => Gate' = Open", "Gate = Closed => Gate' = Open assuming ghost")
+        self.assertEqual(self.findings(undeclared), [("UNDEFINED", "assumption ghost of OpenGate is not declared as unknown")])
+
+    def test_the_module_is_written_back(self):
+        printed = to_text(parse_module(POSES + POSES_TEXT))
+        for part in (
+            "event BorderSnap @PoseLabel, PoseReview {\n    Vertex = Invalid => reject as c1\n    else accept\n}\n",
+            "event ReopenFiltered @ReopenTask {\n    (all t in Task: t.picked = Yes => t.Flow in {Waiting, Done})"
+            " => all t in Task: t.picked = Yes => t.Flow' = Waiting\n    else reject\n}\n",
+            '    BorderSnap "꼭짓점 맞춤" why "경계를 가장 가까운 꼭짓점에 맞춘다."\n    BorderSnap.c1 why "꼭짓점이 잘못되면 맞추지 않는다."\n',
+        ):
+            self.assertIn(part, printed)
+        self.assertEqual(to_text(parse_module(printed)), printed)
+        self.assertEqual(check(parse_module(printed)), [])
+        for text in (GATE, GATE + EXPIRE + 'text { Expire.expire after "열린 지 10분" }\n', GATE.replace("event Knock @Keeper {", "event Knock {").replace("else accept", "else accept @Keeper")):
+            with self.subTest(text=text[-60:]):
+                printed = to_text(parse_module(text))
+                self.assertEqual(to_text(parse_module(printed)), printed)
+                self.assertEqual(check(parse_module(printed)), check(parse_module(text)))
+
+    def test_the_example_of_the_reference_builds_clean(self):
+        from pdl.reference import reference
+
+        example = reference().split("## Events without a machine", 1)[1].split("```")[1]
+        context, invariant = POSES.split("event BorderSnap")[0], POSES.rpartition("}\n")[2]
+        self.assertEqual(check(parse_module(context + example + invariant)), [])
+
+    def test_fair_names_an_event_of_a_machine(self):
+        self.assertIn("fair names an event written as Machine.Event, not OpenGate", self.error(GATE + "fair OpenGate\n"))
+
+
+GATE_BASE = """module base
+permission OpenPerm
+actor Keeper grants OpenPerm
+Gate : {Closed, Open} init Closed cyclic
+Gate.Close @Keeper {
+    Gate = Open => Gate' = Closed
+    else reject
+}
+event OpenGate @OpenPerm {
+    Gate = Closed => Gate' = Open
+    else reject
+}
+"""
+ALARM = """module main
+import "base.pdl"
+actor Guard
+Alarm : {Off, On} init Off cyclic
+Alarm.Ring @Guard {
+    Alarm = Off & Gate = Open => Alarm' = On
+    else reject
+}
+Alarm.Stop @Guard {
+    Alarm = On => Alarm' = Off
+    else reject
+}
+"""
+SWITCH_BASE = """module base
+actor Keeper
+Switch : {Off, On} init Off cyclic
+Gate : {Closed, Open} init Closed cyclic
+Switch.Turn @Keeper {
+    Switch = Off => Switch' = On & Gate' = Open
+    Switch = On => Switch' = Off & Gate' = Closed
+}
+"""
+NEVER_OPENED = "state On of Alarm is never reached once guards and counters are applied"
+
+
+class ImportedRequestTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def parse(self, text: str, base: str) -> Module:
+        (self.root / "base.pdl").write_text(base, encoding="utf-8")
+        (self.root / "main.pdl").write_text(text, encoding="utf-8")
+        return parse_module(text, self.root / "main.pdl")
+
+    def findings(self, text: str, base: str) -> list[tuple[str, str]]:
+        return [(f.kind, f.message) for f in check(self.parse(text, base))]
+
+    def test_an_imported_event_without_a_machine_opens_the_imported_machine(self):
+        self.assertEqual(self.findings(ALARM, GATE_BASE), [])
+        shut = GATE_BASE.replace("Gate = Closed => Gate' = Open", "Gate = Closed => accept")
+        self.assertEqual(self.findings(ALARM, shut), [("UNREACHABLE", NEVER_OPENED)])
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 0):
+            self.assertEqual([kind for kind, _ in self.findings(ALARM, GATE_BASE)], ["TOO_LARGE"])
+            self.assertIn(("UNREACHABLE", NEVER_OPENED), self.findings(ALARM, shut))
+
+    def test_an_imported_machine_that_changes_an_included_machine_joins_the_checks(self):
+        self.assertEqual(self.findings(ALARM, SWITCH_BASE), [])
+        kept = without_unread_imports(self.parse(ALARM, SWITCH_BASE))
+        self.assertEqual([machine.name for machine in kept.machines], ["Alarm", "Switch", "Gate"])
+        still = SWITCH_BASE.replace("Switch' = On & Gate' = Open", "Switch' = On")
+        self.assertEqual(self.findings(ALARM, still), [("UNREACHABLE", NEVER_OPENED)])
+
+    def test_imported_events_and_machines_that_change_nothing_the_module_reads_stay_out(self):
+        lamp = GATE_BASE + "Lamp : {Dark, Lit} init Dark cyclic\nevent Light @Keeper {\n    Lamp = Dark => Lamp' = Lit\n    Lamp = Lit => Lamp' = Dark\n}\n"
+        module = self.parse(ALARM, lamp)
+        self.assertEqual([request.name for request in module.requests], ["OpenGate", "Light"])
+        kept = without_unread_imports(module)
+        self.assertEqual(([request.name for request in kept.requests], [machine.name for machine in kept.machines]), (["OpenGate"], ["Alarm", "Gate"]))
+        alone = without_unread_imports(self.parse('module other\nimport "base.pdl"\nactor Clerk\n', lamp))
+        self.assertEqual((alone.requests, alone.machines), ([], []))
+        self.assertEqual(self.findings('module other\nimport "base.pdl"\nactor Clerk\n', lamp), [])
+
+    def test_the_holes_of_an_imported_event_without_a_machine_stay_with_its_file(self):
+        broken = GATE_BASE.replace("event OpenGate @OpenPerm {", "event OpenGate {").replace("Gate' = Open\n    else reject\n", "Gate' = Open\n")
+        self.assertEqual([f.kind for f in check(parse_module(broken))], ["OWNERLESS", "UNCOVERED"])
+        self.assertEqual(self.findings(ALARM, broken), [])
+        module = self.parse(ALARM, GATE_BASE)
+        korean = render(module, check(module))
+        self.assertNotIn("## 요청", korean)
+        self.assertNotIn("OpenGate", korean)
+
+    def test_a_run_of_the_importing_module_replays_an_imported_event(self):
+        run = "run r: Gate = Closed & Alarm = Off -> OpenGate, Alarm.Ring -> Gate = Open & Alarm = On\n"
+        self.assertEqual(self.findings(ALARM + run, GATE_BASE), [])
+        failing = "run r: Gate = Closed & Alarm = Off -> Alarm.Ring -> Gate = Closed & Alarm = On\n"
+        self.assertEqual([kind for kind, _ in self.findings(ALARM + failing, GATE_BASE)], ["SCENARIO_FAILED"])
+        lamp = GATE_BASE + "Lamp : {Dark, Lit} init Dark cyclic\nevent Light @Keeper {\n    Lamp = Dark => Lamp' = Lit\n    Lamp = Lit => Lamp' = Dark\n}\n"
+        self.assertEqual(self.findings(ALARM + "run s: Lamp = Dark -> Light -> Lamp = Lit\n", lamp), [])
+
+    def test_a_name_that_two_files_define_as_an_event_without_a_machine_is_a_duplicate(self):
+        twice = ALARM + "event OpenGate @Guard {\n    else accept\n}\n"
+        self.assertEqual(self.findings(twice, GATE_BASE), [("DUPLICATE", "OpenGate is defined twice (line 13 and line 9 of base.pdl)")])
+
+    def test_the_plan_compares_an_imported_event_without_a_machine_once(self):
+        self.parse(ALARM, GATE_BASE)
+        plan = load(sorted(self.root.glob("*.pdl")))
+        self.assertEqual(compare(plan.modules), [])
+        (self.root / "d.pdl").write_text("design d\nscreen S @OpenPerm {\nshows Alarm\n}\n", encoding="utf-8")
+        plan = load(sorted(self.root.glob("*.pdl")))
+        found = [(f.kind, f.path.name, f.line, f.key) for f in compare(plan.modules, plan.designs)]
+        self.assertEqual(found, [("UNTRIGGERED", "base.pdl", 10, "UNTRIGGERED:OpenGate")])
+        (self.root / "d.pdl").write_text("design d\nscreen S @OpenPerm {\ntriggers OpenGate\n}\n", encoding="utf-8")
+        plan = load(sorted(self.root.glob("*.pdl")))
+        self.assertEqual(compare(plan.modules, plan.designs), [])
+        design = plan.designs[0][1]
+        self.assertEqual(check_design(design, beside(self.root / "d.pdl")), [])
+        self.assertIn("| OpenGate | base |", render_design(design, beside(self.root / "d.pdl"), []))
+        (self.root / "other.pdl").write_text("module other\nactor Guard\nevent OpenGate @Guard {\n    else accept\n}\n", encoding="utf-8")
+        plan = load(sorted(self.root.glob("*.pdl")))
+        conflicts = [(f.kind, f.path.name, f.message) for f in compare(plan.modules) if f.blocking]
+        self.assertEqual(conflicts, [("INCONSISTENT", "other.pdl", "event OpenGate differs from base.pdl:9: a plan defines an event once")])
 
 
 if __name__ == "__main__":

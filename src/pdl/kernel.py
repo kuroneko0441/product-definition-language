@@ -22,6 +22,7 @@ Update = Assign | Increase
 @dataclass
 class Action:
     label: str
+    # The action of an event without a machine has an empty machine, so no source state enables it.
     machine: str
     origin: Transition
     guard: list[Formula]

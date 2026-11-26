@@ -20,6 +20,7 @@ from .model import (
     Not,
     Or,
     Premise,
+    Request,
     Transition,
 )
 
@@ -419,7 +420,7 @@ class Expander:
         self, machine: Machine, transition: Transition, environment: dict[str, Leaf], prefix: str
     ) -> list[Transition]:
         name = prefix + machine.name
-        owner = (name, transition.source, transition.event, transition.target)
+        owner = (name, transition.source, transition.event, transition.target) if transition.source else (transition.event,)
         certain, conditional = self.every(transition, environment, owner)
         base = replace(
             transition,
@@ -477,6 +478,17 @@ class Expander:
             ],
         )
 
+    def request(self, request: Request) -> Request:
+        stand_in = Machine(request.line, request.name)
+        return replace(
+            request,
+            transitions=[copy for transition in request.transitions for copy in self.transitions(stand_in, transition, {}, "")],
+            handlings=[
+                replace(handling, conditions=self.formulas(handling.conditions, {}, handling.line, (request.name,)))
+                for handling in request.handlings
+            ],
+        )
+
     def module_machines(self) -> list[Machine]:
         machines = []
         for machine in self.module.machines:
@@ -524,6 +536,7 @@ def expand(module: Module) -> tuple[Module, list[Problem]]:
     expanded = replace(
         module,
         machines=expander.module_machines(),
+        requests=[expander.request(request) for request in module.requests],
         scenarios=scenarios,
         rules=[
             replace(

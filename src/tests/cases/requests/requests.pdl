@@ -1,0 +1,60 @@
+module requests
+
+permission EditPose, ReviewPose, ReopenTask
+actor Labeler grants EditPose
+actor Reviewer grants ReviewPose, ReopenTask
+
+Vertex : {Valid, Invalid}
+Flag : {No, Yes}
+
+Task key (id) passive {
+    id: Text
+    picked: Flag
+}
+scope Task 2
+
+Flow of Task : {Waiting, Running, Done} init Waiting cyclic
+Lock of Task : {Free, Held} init Free cyclic
+
+Flow.Start @Labeler {
+    Flow = Waiting => Flow' = Running & this.Lock' = Held
+    else reject
+}
+Flow.Finish @Labeler {
+    Flow = Running => Flow' = Done & this.Lock' = Free
+    else reject
+}
+
+event BorderSnap @EditPose, ReviewPose {
+    Vertex = Invalid => reject as bad_vertex
+    else accept
+}
+event ReopenPicked @ReopenTask {
+    (all t in Task: t.picked = Yes => t.Flow in {Waiting, Done})
+        => all t in Task: t.picked = Yes => t.Flow' = Waiting
+    else reject as busy
+}
+
+inv held_while_running: all t in Task: t.Lock = Held => t.Flow = Running
+
+text {
+    module "자세 라벨 작업"
+    EditPose "자세 편집"
+    ReviewPose "자세 검수"
+    ReopenTask "작업 재개"
+    Vertex "꼭짓점"
+    Vertex.Invalid "유효하지 않음"
+    Task "작업" why "작업자가 맡는 라벨 작업 한 건이다."
+    Flow "작업 흐름"
+    Flow.Waiting "대기"
+    Flow.Running "진행 중"
+    Flow.Done "완료"
+    Lock "작업 잠금" why "진행 중인 작업을 다른 사람이 건드리지 못하게 막는다."
+    Flow.Start "시작"
+    Flow.Finish "완료 처리"
+    BorderSnap "경계 맞춤" why "경계선을 가장 가까운 꼭짓점에 붙인다."
+    BorderSnap.bad_vertex why "꼭짓점이 잘못되면 경계를 붙이지 않는다."
+    ReopenPicked "선택 작업 재개" why "고른 작업을 한꺼번에 대기로 되돌린다."
+    ReopenPicked.busy why "진행 중인 작업이 하나라도 섞이면 아무것도 바꾸지 않는다."
+    held_while_running why "잠긴 작업은 항상 진행 중이다."
+}

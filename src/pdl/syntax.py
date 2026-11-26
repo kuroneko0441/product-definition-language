@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple, TypeVar
 
+from .ground import THIS, terms
 from .model import (
     TIME_ACTOR,
     And,
@@ -40,6 +41,7 @@ from .model import (
     Predicate,
     Premise,
     Reference,
+    Request,
     Rule,
     Scenario,
     Screen,
@@ -68,9 +70,10 @@ UNKNOWN_POLICIES = ("structure", "value")
 UNKNOWN_ATTRIBUTES = ("label", "source", "provisional", "verified", "open")
 UNKNOWN_FLAGS = ("verified", "open")
 IMPORTED_KINDS = (
-    "enum", "entity", "term", "actor", "action", "external", "permission", "unknown", "machine", "counter", "const", "assume",
+    "enum", "entity", "term", "actor", "action", "external", "permission", "unknown", "machine", "counter", "const", "assume", "event",
 )
-LABELED = (TermDefinition, EnumDefinition, EntityDefinition, Declaration, Machine, Constant, Derivation, Screen)
+LABELED = (TermDefinition, EnumDefinition, EntityDefinition, Declaration, Machine, Constant, Derivation, Screen, Request)
+OUTCOMES = ("reject", "ignore", "accept")
 
 
 Parsed = TypeVar("Parsed")
@@ -185,6 +188,7 @@ class Parser:
         self.index = 0
         self.temporal = False
         self.blocks: list[Block] = []
+        self.requests: list[Block] = []
         self.runs: list[Run] = []
         self.texts: list[TextEntry] = []
         self.text_attributes = TEXT_ATTRIBUTES
@@ -402,8 +406,9 @@ class Parser:
 
     def link(self, keyword: Token) -> Link:
         path = self.path()
-        if keyword.value == "triggers" and path.count(".") != 1:
-            raise PdlSyntaxError(keyword.line, f"a screen triggers an event written as Machine.Event, not {path}")
+        if keyword.value == "triggers" and path.count(".") > 1:
+            message = f"a screen triggers an event written as Machine.Event or as the name of an event without a machine, not {path}"
+            raise PdlSyntaxError(keyword.line, message)
         return Link(keyword.line, keyword.value, path)
 
     def place_design_text(self, design: Design, entry: TextEntry) -> None:
@@ -457,6 +462,7 @@ class Parser:
             "scope": self.scope,
             "const": self.constant,
             "text": self.text,
+            "event": self.request,
         }
         while (token := self.peek()) is not None:
             if token.kind != "word":
@@ -510,7 +516,7 @@ class Parser:
         elif self.accept("final"):
             machine.terminals = self.braced_words()
         if self.accept("else"):
-            self.defaults[name] = Clause(line, [], self.outcome(), assumes=self.assumptions())
+            self.defaults[name] = Clause(line, [], self.outcome(OUTCOMES[:2]), assumes=self.assumptions())
         module.machines.append(machine)
         module.definitions.append(("machine", name, line))
 
@@ -537,25 +543,44 @@ class Parser:
             clauses.append(self.clause(machine))
         self.blocks.append(Block(line, machine, event, actors, clauses))
 
+    def request(self, module: Module) -> None:
+        line = self.expect("event").line
+        name = self.word()
+        actors = self.comma_words() if self.accept("@") else []
+        self.expect("{")
+        clauses = []
+        while not self.accept("}"):
+            clauses.append(self.clause(""))
+        self.requests.append(Block(line, "", name, actors, clauses))
+        module.requests.append(Request(line, name))
+        module.definitions.append(("event", name, line))
+
     def clause(self, machine: str) -> Clause:
         token = self.peek()
         if token is None:
-            raise PdlSyntaxError(self.tokens[-1].line, f"an event of {machine} is not closed")
+            owner = f"an event of {machine}" if machine else "an event without a machine"
+            raise PdlSyntaxError(self.tokens[-1].line, f"{owner} is not closed")
         if self.accept("else"):
-            clause = Clause(token.line, [], self.outcome())
+            clause = Clause(token.line, [], self.outcome(OUTCOMES))
             clause.tag = "else"
         else:
+            if self.at("all") or self.at("some"):
+                message = "a quantifier extends as far to the right as it can, so a guard that starts with one takes parentheses"
+                raise PdlSyntaxError(token.line, message)
             guard = [] if self.at("=>") else conjuncts(self.disjunction())
             self.expect("=>")
             clause = Clause(token.line, guard, "move")
             if self.at("reject") or self.at("ignore"):
-                clause.kind = self.outcome()
+                clause.kind = self.outcome(OUTCOMES[:2])
+            elif self.accept("accept"):
+                # An accepted clause is a transition that changes nothing, so the machine stays in its state.
+                pass
             else:
                 self.update(clause, machine)
                 while self.accept("&"):
                     self.update(clause, machine)
         if self.accept("@"):
-            if clause.kind != "move":
+            if clause.kind not in ("move", "accept"):
                 raise PdlSyntaxError(clause.line, f"a {clause.kind} clause changes nothing, so it names no actor")
             clause.actors = self.comma_words()
         clause.assumes = self.assumptions()
@@ -563,10 +588,11 @@ class Parser:
             clause.tag = self.word()
         return clause
 
-    def outcome(self) -> str:
+    def outcome(self, choices: tuple[str, ...]) -> str:
         token = self.advance()
-        if token.kind != "word" or token.value not in ("reject", "ignore"):
-            raise PdlSyntaxError(token.line, f"expected reject or ignore but found {token.value!r}")
+        if token.kind != "word" or token.value not in choices:
+            expected = " or ".join(choices) if len(choices) < 3 else f"{', '.join(choices[:-1])}, or {choices[-1]}"
+            raise PdlSyntaxError(token.line, f"expected {expected} but found {token.value!r}")
         return token.value
 
     def update(self, clause: Clause, machine: str) -> None:
@@ -757,6 +783,9 @@ class Parser:
     def fairness(self, module: Module) -> None:
         line = self.expect("fair").line
         machine = self.word()
+        if not self.at("."):
+            message = f"fair names an event written as Machine.Event, not {machine}, so an event without a machine takes no fair statement"
+            raise PdlSyntaxError(line, message)
         self.expect(".")
         event = self.word()
         module.fair.append((line, machine, event, self.assumptions()))
@@ -912,8 +941,15 @@ class Parser:
                 placed = len(machine.handlings)
                 self.place(machine, block, default)
                 self.default_handlings.setdefault(machine.name, []).extend(machine.handlings[placed:])
+        for request, block in zip(module.requests, self.requests):
+            for clause in block.clauses:
+                self.place_request(request, block, clause)
         if not module.imports:
             self.refuse_foreign(module)
+            self.place_runs(module)
+
+    def place_runs(self, module: Module) -> None:
+        """Places the runs once the module holds the imported events without a machine that a run can name."""
         for run in self.runs:
             self.place_run(module, run)
 
@@ -949,13 +985,14 @@ class Parser:
                 continue
             sources = chosen if sources is None else [state for state in sources if state in chosen]
         placed = self.tags.setdefault((machine.name, block.event, clause.tag), []) if clause.tag else []
+        actors = block.actors if clause.actors is None else clause.actors
         if clause.kind != "move":
             for state in ["*"] if sources is None else sources:
                 handling = Handling(clause.line, clause.kind, state, block.event, "", clause.assumes, conditions)
+                handling.actors = actors if clause.kind == "accept" else []
                 machine.handlings.append(handling)
                 placed.append(handling)
             return
-        actors = block.actors if clause.actors is None else clause.actors
         target = clause.target
         updates = []
         for path, value in clause.updates:
@@ -975,6 +1012,29 @@ class Parser:
             machine.transitions.append(transition)
             placed.append(transition)
 
+    def place_request(self, request: Request, block: Block, clause: Clause) -> None:
+        formulas = [*clause.guard, *(change.condition for change in clause.changes if change.condition is not None)]
+        paths = [term for formula in formulas for term in terms(formula)] + [path for path, _ in clause.updates]
+        if any(path.split(".")[0] == THIS for path in paths):
+            message = f"event {request.name} belongs to no machine, so its clauses have no instance to name as this"
+            raise PdlSyntaxError(clause.line, message)
+        if clause.effects:
+            raise PdlSyntaxError(clause.line, f"event {request.name} belongs to no machine, so its clauses set no counter")
+        placed = self.tags.setdefault((request.name, clause.tag), []) if clause.tag else []
+        actors = block.actors if clause.actors is None else clause.actors
+        if clause.kind != "move":
+            handling = Handling(clause.line, clause.kind, "*", request.name, "", clause.assumes, clause.guard)
+            handling.actors = actors if clause.kind == "accept" else []
+            request.handlings.append(handling)
+            placed.append(handling)
+            return
+        transition = Transition(clause.line, "", "", request.name, actors, "", clause.assumes, clause.guard)
+        transition.updates = clause.updates
+        transition.changes = clause.changes
+        transition.stays = True
+        request.transitions.append(transition)
+        placed.append(transition)
+
     def place_run(self, module: Module, run: Run) -> None:
         def states(formulas: list[Formula]) -> dict[str, str]:
             result = {}
@@ -984,9 +1044,14 @@ class Parser:
                 result[formula.left] = formula.right
             return result
 
-        if any(machine for machine, _ in run.events):
-            if not all(machine for machine, _ in run.events):
-                raise PdlSyntaxError(run.line, f"run {run.name} mixes events with and without a machine")
+        requests = {request.name for request in module.requests}
+        bare = [event for machine, event in run.events if not machine]
+        # A run that names only events without a machine replays them like a run of several machines.
+        if len(bare) < len(run.events) or (bare and set(bare) <= requests):
+            for event in bare:
+                if event not in requests:
+                    message = f"run {run.name} writes {event} without a machine, which only an event without a machine allows"
+                    raise PdlSyntaxError(run.line, message)
             module.joint_scenarios.append(
                 JointScenario(run.line, run.name, states(run.start), run.events, states(run.expect))
             )
@@ -1034,7 +1099,7 @@ class Parser:
             definition
             for group in (
                 module.terms, module.enums, module.entities, module.declarations, module.machines, module.constants,
-                module.derivations, module.screens, module.invariants, module.premises, module.assertions,
+                module.derivations, module.screens, module.invariants, module.premises, module.assertions, module.requests,
             )
             for definition in group
             if definition.name == key[0]
@@ -1122,12 +1187,14 @@ def merge_imports(
         if imported.imports:
             parser.refuse_foreign(imported)
             parser.place_texts(imported)
+            parser.place_runs(imported)
         module.enums += imported.enums
         module.entities += imported.entities
         module.terms += imported.terms
         module.declarations += imported.declarations
         module.unknowns += imported.unknowns
         module.machines += imported.machines
+        module.requests += imported.requests
         module.constants += imported.constants
         module.premises += imported.premises
         for name, count in imported.scopes.items():
@@ -1146,6 +1213,7 @@ def parse_module(text: str, source: Path | None = None) -> Module:
             merge_imports(module, source, {resolved} if resolved else set(), [resolved] if resolved else [], module.sources)
             parser.refuse_foreign(module)
             parser.place_texts(module)
+            parser.place_runs(module)
         except PdlSyntaxError as error:
             path, line = module.locate(error.line)
             raise PdlSyntaxError(line, error.message, path or source) from None

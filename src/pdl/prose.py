@@ -42,6 +42,9 @@ class Names:
         for screen in module.screens:
             if screen.label:
                 self.labels[screen.name] = screen.label
+        for request in module.requests:
+            if request.label:
+                self.labels[request.name] = request.label
         self.value_labels = {
             (enum.name, value): label
             for enum in module.enums

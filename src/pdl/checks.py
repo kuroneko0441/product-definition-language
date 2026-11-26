@@ -37,6 +37,7 @@ from .model import (
     Or,
     Premise,
     Reference,
+    Request,
     Rule,
     Scenario,
     Term,
@@ -166,6 +167,9 @@ class Index:
             for counter, maximum in machine.counters.items():
                 values = [str(number) for number in range(maximum + 1)]
                 self.enums.setdefault(counter, EnumDefinition(machine.line, counter, values))
+        self.requests: dict[str, Request] = {}
+        for request in module.requests:
+            self.requests.setdefault(request.name, request)
         kinds = {"actor": set(), "external": set(), "action": set(), "permission": set()}
         for declaration in module.declarations:
             kinds[declaration.kind].add(declaration.name)
@@ -364,6 +368,8 @@ def link_problem(link: Link, index: "Index", derived: set[str]) -> str:
     owner, _, member = link.path.partition(".")
     if link.kind == "opens":
         return "" if owner in index.actors | index.permissions else "is neither an actor nor a permission"
+    if link.kind == "triggers" and not member:
+        return "" if owner in index.requests else "is not an event without a machine"
     if link.kind == "triggers":
         machine = index.machines.get(owner)
         return "" if machine is not None and member in machine.events else "is not an event of a machine"
@@ -419,10 +425,14 @@ def formula_names(formulas: list[Formula]) -> set[str]:
     return names | {found.enum for formula in formulas for found in quantifiers(formula)}
 
 
+def clause_names(owner: Machine | Request) -> set[str]:
+    conditions = [condition for item in (*owner.transitions, *owner.handlings) for condition in item.conditions]
+    conditions += [change.condition for item in owner.transitions for change in item.changes if change.condition is not None]
+    return formula_names(conditions)
+
+
 def machine_names(machine: Machine) -> set[str]:
-    conditions = [condition for item in (*machine.transitions, *machine.handlings) for condition in item.conditions]
-    conditions += [change.condition for item in machine.transitions for change in item.changes if change.condition is not None]
-    return formula_names(conditions) | set(machine.counter_bounds.values())
+    return clause_names(machine) | set(machine.counter_bounds.values())
 
 
 def module_names(module: Module, machines: list[Machine]) -> set[str]:
@@ -430,16 +440,24 @@ def module_names(module: Module, machines: list[Machine]) -> set[str]:
     formulas += [item.formula for item in (*module.invariants, *module.premises, *module.assertions) if not module.imported(item.line)]
     formulas += [condition for scenario in module.scenarios for condition in scenario.given]
     names = formula_names(formulas).union(*(machine_names(machine) for machine in machines))
+    names = names.union(*(clause_names(request) for request in module.requests if not module.imported(request.line)))
     names |= {scenario.machine for scenario in module.scenarios} | {machine for _, machine, _, _ in module.fair}
     for scenario in module.joint_scenarios:
-        names |= {*scenario.start, *scenario.expect, *(machine for machine, _ in scenario.events)}
+        names |= {*scenario.start, *scenario.expect, *(machine or event for machine, event in scenario.events)}
     paths = [item for screen in module.screens for item in screen.shows]
     paths += [path for derivation in module.derivations for path in (derivation.source, *derivation.sources)]
     return names | {part for path in paths for part in path.split(".")}
 
 
+def changed_names(owner: Machine | Request) -> set[str]:
+    """Returns the last name of every path that the clauses of a machine or an event without a machine set."""
+    paths = [path for item in owner.transitions for path, _ in item.updates]
+    paths += [change.path for item in owner.transitions for change in item.changes]
+    return {path.rpartition(".")[2] for path in paths}
+
+
 def without_unread_imports(module: Module) -> Module:
-    """Returns the module with only the imported machines and constants that it reads and the assumptions of their files."""
+    """Returns the module with only the imported machines, events, and constants that bear on what it reads, and the assumptions of their files."""
     own = [machine for machine in module.machines if not module.imported(machine.line)]
     taken = {machine.name for machine in own}
     candidates = []
@@ -447,16 +465,29 @@ def without_unread_imports(module: Module) -> Module:
         if machine.name not in taken:
             taken.add(machine.name)
             candidates.append(machine)
+    requests = [request for request in module.requests if module.imported(request.line)]
     names = module_names(module, own)
     kept: set[int] = set()
+    included: set[str] = set()
     files: set[Path | None] = {None}
-    while added := [
-        machine
-        for machine in candidates
-        if id(machine) not in kept and (machine.name in names or names & machine.counters.keys())
-    ]:
-        kept |= {id(machine) for machine in added}
-        names = names.union(*(machine_names(machine) for machine in added))
+    while True:
+        # A clause of an imported machine or event that changes an included machine changes what the module reads.
+        added = [
+            machine
+            for machine in candidates
+            if id(machine) not in kept
+            and (machine.name in names or names & machine.counters.keys() or changed_names(machine) & included)
+        ]
+        reached = [
+            request
+            for request in requests
+            if id(request) not in kept and (request.name in names or changed_names(request) & included)
+        ]
+        if not added and not reached:
+            break
+        kept |= {id(item) for item in (*added, *reached)}
+        included |= {machine.name for machine in added}
+        names = names.union(*(machine_names(machine) for machine in added), *(clause_names(request) for request in reached))
         joined = {module.locate(machine.line)[0] for machine in added} - files
         files |= joined
         # An assumption of a file whose machine joins the checks reads names that join them too.
@@ -464,7 +495,8 @@ def without_unread_imports(module: Module) -> Module:
     machines = [machine for machine in module.machines if not module.imported(machine.line) or id(machine) in kept]
     constants = [constant for constant in module.constants if not module.imported(constant.line) or constant.name in names]
     premises = [premise for premise in module.premises if module.locate(premise.line)[0] in files]
-    return replace(module, machines=machines, constants=constants, premises=premises)
+    requests = [request for request in module.requests if not module.imported(request.line) or id(request) in kept]
+    return replace(module, machines=machines, requests=requests, constants=constants, premises=premises)
 
 
 def premise_holes(module: Module, premises: list[Premise]) -> list[Finding]:
@@ -520,6 +552,7 @@ def check(module: Module, require: str = DEFAULT_LEVEL) -> list[Finding]:
         check_rules,
         check_permissions,
         check_machines,
+        check_requests,
         check_system,
         check_fairness,
         check_assertions,
@@ -1015,27 +1048,28 @@ def flattened(formula: Formula) -> list[Formula]:
     return [part for operand in formula.operands for part in flattened(operand)] if isinstance(formula, And) else [formula]
 
 
-def entering(machines: list[Machine]) -> dict[str, set[tuple[str, str]]]:
-    """Returns for each machine the edges that the changes in clauses of the other machines add to its states."""
+def entering(machines: list[Machine], requests: list[Request] | None = None) -> dict[str, set[tuple[str, str]]]:
+    """Returns for each machine the edges that changes in clauses of other machines and of events without a machine add to its states."""
     known = {machine.name: machine for machine in machines}
     edges: dict[str, set[tuple[str, str]]] = {}
-    for machine in machines:
-        for transition in machine.transitions:
-            for name, value in transition.updates:
-                other = known.get(name)
-                if other is None or name == machine.name:
-                    continue
-                sources = list(other.states)
-                for part in (part for condition in transition.conditions for part in flattened(condition)):
-                    chosen = source_states(part, other)
-                    if chosen is not None:
-                        sources = [state for state in sources if state in chosen]
-                edges.setdefault(name, set()).update((state, value) for state in sources)
+    clauses = [(machine.name, transition) for machine in machines for transition in machine.transitions]
+    clauses += [("", transition) for request in requests or [] for transition in request.transitions]
+    for owner, transition in clauses:
+        for name, value in transition.updates:
+            other = known.get(name)
+            if other is None or name == owner:
+                continue
+            sources = list(other.states)
+            for part in (part for condition in transition.conditions for part in flattened(condition)):
+                chosen = source_states(part, other)
+                if chosen is not None:
+                    sources = [state for state in sources if state in chosen]
+            edges.setdefault(name, set()).update((state, value) for state in sources)
     return edges
 
 
 def possible(machine: Machine, transition: Transition, index: Index) -> bool:
-    conditions = [Atom(machine.name, "=", transition.source), *transition.conditions]
+    conditions = [*([Atom(machine.name, "=", transition.source)] if transition.source else []), *transition.conditions]
     variables = guard_enums(conditions, index)
     assignments = worlds(index, variables)
     if assignments is not None:
@@ -1068,7 +1102,7 @@ def check_changes(machine: Machine, index: Index, reported: set[int]) -> list[Fi
                 "CONTRADICTION",
                 f"the changes of the clause set {name} to {listed(found)} in one step",
                 transition.line,
-                subject=(machine.name, transition.event, name),
+                subject=(machine.name, transition.event, name) if transition.source else (transition.event, name),
             )
         )
     return findings
@@ -1092,8 +1126,8 @@ def check_guards(
         held = guarded_handlings.get((state, event), [])
         if len(group) == 1 and not group[0].conditions and not held:
             continue
-        label = f"{state} on {event}"
-        subject = (machine.name, state, event)
+        label = f"{state} on {event}" if state else event
+        subject = (machine.name, state, event) if state else (event,)
         line = (group or held)[0].line
         if held and any(not transition.conditions for transition in group):
             findings.append(
@@ -1189,6 +1223,61 @@ def check_guards(
     return findings
 
 
+def check_owners(actors: list[str], label: str, line: int, owner: tuple[str, ...], index: Index) -> list[Finding]:
+    findings = []
+    if not actors:
+        findings.append(Finding("OWNERLESS", f"{label} has no actor", line, subject=owner))
+    for actor in actors:
+        if actor not in index.actors | index.permissions | {TIME_ACTOR}:
+            findings.append(
+                Finding("UNDEFINED", f"{actor} in {label} is neither an actor nor a permission", line, subject=(*owner, actor))
+            )
+    return findings
+
+
+def check_clause(transition: Transition, label: str, owner: tuple[str, ...], index: Index, unlimited: set[int]) -> list[Finding]:
+    findings = check_assumptions(transition.assumes, index, transition.line, label, owner)
+    findings += check_owners(transition.actors, label, transition.line, owner, index)
+    # The transitions of one clause share its line, so the clause is reported once.
+    if TIME_ACTOR in transition.actors and not transition.after and transition.line not in unlimited:
+        unlimited.add(transition.line)
+        message = f"{label} happens as time passes but gives no time limit, so tag the clause and give it after in the text block"
+        findings.append(Finding("MISSING", message, transition.line, subject=owner))
+    for condition in transition.conditions:
+        findings.extend(check_condition(condition, index, transition.line, owner))
+    return findings
+
+
+def check_requests(module: Module, index: Index) -> list[Finding]:
+    """Check each event without a machine as the event of a machine with one state that the event never leaves."""
+    findings = []
+    reported: set[int] = set()
+    # The file that declares an imported event reports its findings, so the importing module only explores its changes.
+    for request in (request for request in module.requests if not module.imported(request.line)):
+        name = request.name
+        unlimited: set[int] = set()
+        for transition in request.transitions:
+            # The copies that expansion splits one clause into repeat the findings of its first copy.
+            if not transition.variant:
+                findings.extend(check_clause(transition, name, (name,), index, unlimited))
+        for handling in request.handlings:
+            findings.extend(check_assumptions(handling.assumes, index, handling.line, name, (name,)))
+            if handling.kind == "accept":
+                findings.extend(check_owners(handling.actors, name, handling.line, (name,), index))
+            for condition in handling.conditions:
+                findings.extend(check_condition(condition, index, handling.line, (name,)))
+        pair = ("", name)
+        grouped: dict[tuple[str, str], list[Transition]] = {pair: request.transitions} if request.transitions else {}
+        guarded = [handling for handling in request.handlings if handling.conditions]
+        covered: set[tuple[str, str]] = {pair} if len(guarded) < len(request.handlings) else set()
+        if not grouped and not guarded and not covered:
+            findings.append(Finding("UNCOVERED", f"{name} has no outcome when {describe({})}", request.line, subject=(name,)))
+        stand_in = Machine(request.line, name, transitions=request.transitions)
+        findings.extend(check_guards(stand_in, grouped, covered, index, {pair: guarded} if guarded else {}))
+        findings.extend(check_changes(stand_in, index, reported))
+    return findings
+
+
 def check_machine(machine: Machine, index: Index, entered: set[tuple[str, str]] | None = None) -> list[Finding]:
     entered = entered or set()
     findings = []
@@ -1236,26 +1325,7 @@ def check_machine(machine: Machine, index: Index, entered: set[tuple[str, str]] 
                 )
             )
             valid = False
-        findings.extend(check_assumptions(transition.assumes, index, transition.line, label, owner))
-        if not transition.actors:
-            findings.append(Finding("OWNERLESS", f"{label} has no actor", transition.line, subject=owner))
-        for actor in transition.actors:
-            if actor not in index.actors | index.permissions | {TIME_ACTOR}:
-                findings.append(
-                    Finding(
-                        "UNDEFINED",
-                        f"{actor} in {label} is neither an actor nor a permission",
-                        transition.line,
-                        subject=(*owner, actor),
-                    )
-                )
-        # The transitions of one clause share its line, so the clause is reported once.
-        if TIME_ACTOR in transition.actors and not transition.after and transition.line not in unlimited:
-            unlimited.add(transition.line)
-            message = f"{label} happens as time passes but gives no time limit, so tag the clause and give it after in the text block"
-            findings.append(Finding("MISSING", message, transition.line, subject=owner))
-        for condition in transition.conditions:
-            findings.extend(check_condition(condition, index, transition.line, owner))
+        findings.extend(check_clause(transition, label, owner, index, unlimited))
         for counter, operator, amount in transition.effects:
             maximum = machine.counters.get(counter)
             if maximum is None:
@@ -1304,6 +1374,8 @@ def check_machine(machine: Machine, index: Index, entered: set[tuple[str, str]] 
                     Finding("UNDEFINED", f"{kind} {value} in {handling.kind} is not defined", handling.line, subject=(*owner, value))
                 )
         findings.extend(check_assumptions(handling.assumes, index, handling.line, handling.kind, owner))
+        if handling.kind == "accept":
+            findings.extend(check_owners(handling.actors, f"else accept on {handling.event}", handling.line, owner, index))
         for condition in handling.conditions:
             findings.extend(check_condition(condition, index, handling.line, owner))
         pairs = (
@@ -1423,11 +1495,9 @@ def check_system(module: Module, index: Index) -> list[Finding]:
     rigid = [name for name in module.rigid if name in index.enums]
     mutable = {name: start for name, start in module.mutable.items() if name in index.enums}
     interesting = {machine.name for machine in machines} | {counter for _, counter in counters} | set(mutable) | set(rigid)
-    guarded = any(
-        guard_enums(transition.conditions, index) & interesting
-        for machine in machines
-        for transition in machine.transitions
-    )
+    clauses = [(machine.name, transition) for machine in machines for transition in machine.transitions]
+    clauses += [("", transition) for request in module.requests for transition in request.transitions]
+    guarded = any(guard_enums(transition.conditions, index) & interesting for _, transition in clauses)
     settled = [formula for formula, enums in index.obligation_terms if enums and enums <= set(rigid)]
     obligations = list(zip(module.invariants, index.obligation_terms))
     watched = [
@@ -1466,44 +1536,46 @@ def check_system(module: Module, index: Index) -> list[Finding]:
         facts = [formula for formula, enums in index.invariant_terms if enums and enums <= chosen]
         return sorted(chosen - interesting), [*facts, *formulas]
 
-    edges = entering(machines)
-    for machine in machines:
-        for transition in machine.transitions:
-            others = {other.name for other in machines} - {machine.name}
-            written = [(name, Assign(value)) for name, value in transition.updates if name in mutable or name in others]
-            changed = {machine.name, *(counter for counter, _, _ in transition.effects), *(name for name, _ in written)}
-            variables = guard_enums(transition.conditions, index) - interesting
-            for *_, enums in (*mixed, *pruning):
-                if enums & changed:
-                    variables |= enums - interesting
-            key = frozenset(variables)
-            if key not in known_worlds:
-                known_worlds[key] = worlds(index, variables) if variables else [{}]
-            scope = known_worlds[key]
-            if scope is None and not transition.variant:
-                findings.append(
-                    Finding(
-                        "TOO_LARGE",
-                        f"{transition.source} -> {transition.target} on {transition.event} of {machine.name}"
-                        " has too many enum combinations to check against the invariants",
-                        transition.line,
-                        subject=(machine.name, transition.source, transition.event, transition.target),
-                    )
+    edges = entering(machines, module.requests)
+    for owner, transition in clauses:
+        others = {other.name for other in machines} - {owner}
+        written = [(name, Assign(value)) for name, value in transition.updates if name in mutable or name in others]
+        # A clause of an event without a machine that changes nothing leaves every configuration as it is.
+        if not owner and not written:
+            continue
+        changed = {owner, *(counter for counter, _, _ in transition.effects), *(name for name, _ in written)}
+        variables = guard_enums(transition.conditions, index) - interesting
+        for *_, enums in (*mixed, *pruning):
+            if enums & changed:
+                variables |= enums - interesting
+        key = frozenset(variables)
+        if key not in known_worlds:
+            known_worlds[key] = worlds(index, variables) if variables else [{}]
+        scope = known_worlds[key]
+        if scope is None and not transition.variant:
+            label = f"{transition.source} -> {transition.target} on {transition.event} of {owner}" if owner else transition.event
+            findings.append(
+                Finding(
+                    "TOO_LARGE",
+                    f"{label} has too many enum combinations to check against the invariants",
+                    transition.line,
+                    subject=(owner, transition.source, transition.event, transition.target) if owner else (transition.event,),
                 )
-            if scope is None:
-                scope = [{}]
-            updates: list[tuple[str, Update]] = [(machine.name, Assign(transition.target)), *written]
-            for counter, operator, amount in transition.effects:
-                if counter not in limits:
-                    continue
-                ceiling = bounds[counter] if bounds.get(counter) in index.enums else str(limits[counter])
-                updates.append((counter, Assign(str(amount)) if operator == "=" else Increase(amount, ceiling)))
-            free, facts = block(variables, [])
-            known = closure(index, variables) | interesting
-            after = [formula for _, formula, enums in pruning if enums <= known]
-            label = f"{machine.name}: {transition.event}"
-            actions.append(Action(label, machine.name, transition, transition.conditions, updates, free, facts, after))
-            scopes[id(actions[-1])] = scope
+            )
+        if scope is None:
+            scope = [{}]
+        updates: list[tuple[str, Update]] = [*([(owner, Assign(transition.target))] if owner else []), *written]
+        for counter, operator, amount in transition.effects:
+            if counter not in limits:
+                continue
+            ceiling = bounds[counter] if bounds.get(counter) in index.enums else str(limits[counter])
+            updates.append((counter, Assign(str(amount)) if operator == "=" else Increase(amount, ceiling)))
+        free, facts = block(variables, [])
+        known = closure(index, variables) | interesting
+        after = [formula for _, formula, enums in pruning if enums <= known]
+        label = f"{owner}: {transition.event}" if owner else transition.event
+        actions.append(Action(label, owner, transition, transition.conditions, updates, free, facts, after))
+        scopes[id(actions[-1])] = scope
     names = [*(machine.name for machine in machines), *counter_order, *mutable, *rigid]
     system = System(names, rigid, interesting, seen, steps, behind, actions)
     describe_path = system.path
@@ -1629,7 +1701,7 @@ def check_system(module: Module, index: Index) -> list[Finding]:
                 )
         for action in actions:
             transition = action.origin
-            if transition.source != assignment[action.machine]:
+            if action.machine and transition.source != assignment[action.machine]:
                 continue
             enabling = [
                 world
@@ -2015,7 +2087,7 @@ def check_assertions(module: Module, index: Index) -> list[Finding]:
 
 def check_machines(module: Module, index: Index) -> list[Finding]:
     findings = []
-    edges = entering(module.machines)
+    edges = entering(module.machines, module.requests)
     reported: set[int] = set()
     for machine in module.machines:
         if not module.imported(machine.line):
@@ -2036,14 +2108,15 @@ def scenario_step(
     ]
     if applicable:
         return "moved", applicable[0]
-    ignored = any(
-        h.kind == "ignore"
-        and h.event == event
-        and h.state in (state, "*")
-        and all(condition_holds(c, world, index) for c in h.conditions)
+    handlings = [
+        h
         for h in machine.handlings
-    )
-    return ("ignored" if ignored else "refused"), None
+        if h.event == event and h.state in (state, "*") and all(condition_holds(c, world, index) for c in h.conditions)
+    ]
+    # An else clause covers only the cases that no other clause names, so a guarded handling or one of the state comes first.
+    handlings.sort(key=lambda h: (not h.conditions, h.state == "*"))
+    passed = bool(handlings) and handlings[0].kind in ("ignore", "accept")
+    return ("passed" if passed else "refused"), None
 
 
 def apply_effects(transition: Transition, counters: dict[str, int]) -> None:
@@ -2055,7 +2128,7 @@ def apply_effects(transition: Transition, counters: dict[str, int]) -> None:
 def check_joint_scenarios(module: Module, index: Index) -> list[Finding]:
     findings = []
     for scenario in module.joint_scenarios:
-        names = {*scenario.start, *scenario.expect, *(machine for machine, _ in scenario.events)}
+        names = {*scenario.start, *scenario.expect, *(machine for machine, _ in scenario.events if machine)}
         unknown = sorted(name for name in names if name not in index.machines)
         if unknown:
             findings.append(
@@ -2072,7 +2145,7 @@ def check_joint_scenarios(module: Module, index: Index) -> list[Finding]:
             if state not in index.machines[machine_name].states:
                 problems.append(f"{state} is not a state of {machine_name}")
         for machine_name, event in scenario.events:
-            if event not in index.machines[machine_name].events:
+            if machine_name and event not in index.machines[machine_name].events:
                 problems.append(f"{event} is not an event of {machine_name}")
         missing = [name for name in index.machines if name in names and name not in scenario.start]
         problems += [f"{name} has no start state" for name in missing]
@@ -2086,21 +2159,27 @@ def check_joint_scenarios(module: Module, index: Index) -> list[Finding]:
         fields = dict(index.starts)
         failed = False
         for machine_name, event in scenario.events:
-            machine = index.machines[machine_name]
+            if machine_name:
+                machine = index.machines[machine_name]
+            else:
+                request = index.requests[event]
+                machine = Machine(request.line, event, transitions=request.transitions, handlings=request.handlings)
             world = {**fields, **states, **{counter: str(value) for counter, value in counters.items()}}
-            outcome, transition = scenario_step(machine, states[machine_name], event, world, index)
+            outcome, transition = scenario_step(machine, states.get(machine_name, ""), event, world, index)
             if transition is not None:
                 for name, value in transition.updates:
                     (states if name in states else fields)[name] = value
-                states[machine_name] = transition.target
+                if machine_name:
+                    states[machine_name] = transition.target
                 apply_effects(transition, counters)
-            elif outcome != "ignored":
+            elif outcome != "passed":
+                refused = f"{machine_name}.{event} is not accepted in {states[machine_name]}" if machine_name else f"{event} is not accepted"
                 findings.append(
                     Finding(
                         "SCENARIO_FAILED",
-                        f"scenario {scenario.name}: {machine_name}.{event} is not accepted in {states[machine_name]} ({describe(world)})",
+                        f"scenario {scenario.name}: {refused} ({describe(world)})",
                         scenario.line,
-                        subject=(scenario.name, machine_name, event),
+                        subject=(scenario.name, machine_name, event) if machine_name else (scenario.name, event),
                         witness=Witness(world, []),
                     )
                 )
@@ -2203,7 +2282,7 @@ def replay(machine: Machine, scenario: Scenario, given: dict[str, str], index: I
             state = transition.target
             apply_effects(transition, counters)
             fields.update(transition.updates)
-        elif outcome != "ignored":
+        elif outcome != "passed":
             return f": {event} is not accepted in {state}"
     return "" if state == scenario.expect else f" ends in {state} instead of {scenario.expect}"
 

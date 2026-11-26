@@ -47,7 +47,7 @@ const limit : 1..5 assuming limit_decided
 
 The declarations mean:
 
-- `import` merges the enums, entities, terms, declarations, unknowns, constants, scopes, machines, and `assume` statements of another file, resolved relative to the importing file. A cycle, a missing file, or a file that is not readable UTF-8 text is a syntax error.
+- `import` merges the enums, entities, terms, declarations, unknowns, constants, scopes, machines, events without a machine, and `assume` statements of another file, resolved relative to the importing file. A cycle, a missing file, or a file that is not readable UTF-8 text is a syntax error.
 - `term` names a concept that the plan uses without modeling it.
 - `<Name> : {…}` declares an enum, which is a closed set of at least one value and a variable that holds one of them.
 - `<Name> { … }` declares an entity with typed fields, an optional `key`, and a `passive` flag. The flag takes the entity out of the permission rules, so the coverage check does not require a rule for it.
@@ -58,7 +58,7 @@ The declarations mean:
 An imported machine keeps the states, events, clauses, counters, and display text that its file gives it, and the importing module reads it like its own machine:
 
 - An imported machine is read-only. An event block or a counter declaration for it in the importing module is a syntax error, and a clause that sets it is `UNDEFINED`, while a run may replay its events and a `fair` statement may name one.
-- The checks of a module include an imported machine when a formula, a run, a `fair` statement, or a computed value of the module names the machine or one of its counters, or when the guard of another included imported machine or an included imported `assume` reads it. They also include the imported constants that these read. The checks leave out every other imported machine and constant.
+- The checks of a module include an imported machine when a formula, a run, a `fair` statement, or a computed value of the module names the machine or one of its counters, or when the guard of another included imported machine or an included imported `assume` reads it. They include an imported machine or an imported event without a machine whose clause changes an included imported machine, because it changes what the module reads, and an imported event without a machine that a run names. They also include the imported constants that these read. The checks leave out every other imported machine, event, and constant.
 - An included imported machine constrains the reachable states, so an invariant, a property, an unreachable state, or a trap of the importing module is checked against what the imported machine does. The findings about the imported machine itself, such as an unhandled event, an unreachable state, or an overflow of its counter, belong to the module that declares it.
 - The `assume` statements of an imported file apply to the checks of the importing module once they include a machine of that file, and their own findings belong to that file. When the assumptions of several imported files cannot hold together, the importing module reports a `CONTRADICTION` at its first `import` and checks without the imported assumptions. The invariants and properties of the imported file stay with that file.
 - The `scope` of the importing module replaces an imported `scope` of the same entity.
@@ -92,9 +92,10 @@ The parts mean:
 - `init` names the initial state, and `final` lists the states where the machine ends. `cyclic` marks a machine that returns to its initial state instead of ending. A final state rejects every event that no clause of it names.
 - `else reject` or `else ignore` at the end of the declaration, with an optional `assuming` list, is the `else` clause of every event of the machine that has no `else` clause of its own.
 - `<Machine>.<Counter> : 0..<max>` declares a counter of the machine, which starts at 0. The maximum is a number or a constant, and the machine is declared before its counters. A formula reads a counter by its name alone, so two machines of one module cannot share a counter name.
-- `<Machine>.<Event> @<actors> { … }` declares an event and the actors or permissions that cause it. An event belongs to one machine, and a clause of it may also set other machines of the module.
+- `<Machine>.<Event> @<actors> { … }` declares an event and the actors or permissions that cause it. An event declared this way belongs to one machine, and a clause of it may also set other machines of the module. The section on events without a machine describes an event that no machine owns.
 - A clause is `<guard> => <outcome>`. The conjuncts of the guard that compare only the machine itself, with `=`, `!=`, `in`, and any combination of them under `|`, `&`, and `!`, name the states that the clause leaves, and a clause without such a conjunct leaves every state.
-- The outcome is a list of changes joined with `&`.
+- A guard that starts with a quantifier takes parentheses, because the quantifier extends past the `=>` of the clause otherwise.
+- The outcome is a list of changes joined with `&`, or `reject`, `ignore`, or `accept`.
 - `<Machine>' = <State>` in the outcome names the next state, and a clause without it stays in its state unless another change of the clause sets the copy of the machine that the clause belongs to.
 - `<Counter>' = <n>` sets a counter, and `<Counter>' = <Counter> + <n>` raises it. A clause sets only the counters of its own machine.
 - `this.<field>' = <Value>` sets a `var` field of the instance, and `<Instance>.<field>' = <Value>` sets a `var` field of a named instance.
@@ -106,7 +107,8 @@ The parts mean:
 - Two changes of one clause that set one variable to different values are a `CONTRADICTION`, which includes a change for every instance that reaches `this` while the clause sets its own machine to another state. When the overlap depends on a condition, the checker reports it only if some case satisfies the guard and the conditions together. Setting one variable twice to the same value is allowed.
 - A change that sets another machine counts for that machine as a transition from each state that the guard and the condition of the change allow, so a state that only another event sets is reachable.
 - `reject` and `ignore` as the outcome declare that the event changes nothing. `else reject` or `else ignore` covers every case that no other clause names.
-- `@<actors>` after a clause replaces the actors of the event for that clause. A `reject` or `ignore` clause changes nothing, so it names no actors.
+- `accept` as the outcome declares that the event succeeds and the machine stays in its state, so the clause needs an actor like a clause with changes. `else accept` covers every case that no other clause names in the same way.
+- `@<actors>` after a clause replaces the actors of the event for that clause. A `reject` or `ignore` clause changes nothing and refuses or drops the event, so it names no actors.
 - `assuming <unknowns>` after a clause names the unknowns that it depends on, and the generated sentence marks the assumption.
 - `as <tag>` after a clause names it, so that the `text` block can attach a rationale or a time limit to it.
 - `time` is a reserved actor that needs no declaration. It stands for a transition that happens as time passes with no actor behind it, such as a request that counts as failed when no result arrives in time. Its clause carries a tag and an `after` in the `text` block. `time` cannot open a screen, and nothing else can be named `time`.
@@ -171,6 +173,33 @@ Decision of Audit : {Pending, Rejected} init Pending cyclic
 
 Each instance of `Audit` stands for one pair, so the copy of `Decision` that belongs to it holds the decision for one photo and one version.
 
+## Events without a machine
+
+An event that changes nothing, or that changes machines and fields that it does not own, is declared without a machine. `BorderSnap` requires one of two permissions and is refused when the vertex is invalid. `ReopenFiltered` sets every selected task back to `Waiting`, and changes nothing when a selected task is neither `Waiting` nor `Done`:
+
+```
+event BorderSnap @PoseLabel, PoseReview {
+    Vertex = Invalid => reject as bad_vertex
+    else accept
+}
+event ReopenFiltered @ReopenTask {
+    (all t in Task: t.picked = Yes => t.Flow in {Waiting, Done})
+        => all t in Task: t.picked = Yes => t.Flow' = Waiting
+    else reject
+}
+```
+
+The parts mean:
+
+- `event <Name> @<actors> { … }` declares the event. Its name shares the names of the module, and the `@` list takes actors, permissions, and `time`, as it does for an event of a machine.
+- A clause is `<guard> => <outcome>` or `else <outcome>`, and it takes `@<actors>`, `assuming`, and `as <tag>` as a clause of a machine does.
+- The outcome is `reject`, `ignore`, `accept`, or a list of changes joined with `&`. `accept` means that the event succeeds and changes nothing, so it needs an actor, while `reject` and `ignore` name none.
+- A change is `<Machine>' = <State>` for a machine that belongs to no entity, `<Instance>.<Machine>' = <State>` or `<Instance>.<field>' = <Value>` for a named instance, or a change for every instance that starts with `all`, and it follows the rules of a change in a clause of a machine.
+- A clause names no `this` and sets no counter, because the event has no instance and no counters.
+- The checker treats the event as the event of a machine with one state. Every actor is defined, a clause that accepts or changes has an actor, a clause that `time` causes has a time limit, the clauses cover every case or end with `else`, and two clauses that apply in one case give one outcome.
+- The changes take part in the checks of the module like the changes of a clause of a machine, so invariants and properties see them, and a state that only such an event enters or leaves is reachable and is not a trap. A clause that changes nothing adds no step.
+- `import` carries an event without a machine like a machine. An importing module includes it in its checks when it changes an included imported machine or a run names it, and the findings about the event belong to the module that declares it.
+
 ## Permissions
 
 A rule is a tuple of an actor, an action, and an entity, with a condition:
@@ -233,7 +262,7 @@ The statements mean:
 - `prop` states a property that the checker verifies and never assumes. `always` requires the formula in every reachable state, and `reachable` requires it in at least one.
 - `can <formula>` inside a `prop` holds in a state from which some sequence of transitions leads to a state that satisfies the formula.
 - `eventually <formula>` inside a `prop` holds in a state from which every fair run reaches a state that satisfies the formula. A `prop` that starts with `eventually` requires it in every initial state.
-- `fair <Machine>.<Event>` assumes that the event happens when it stays possible without end.
+- `fair <Machine>.<Event>` assumes that the event happens when it stays possible without end. An event without a machine takes no `fair` statement.
 - `law` compares two terms with `=`, `<`, `>`, `<=`, or `>=`. The checker verifies that both sides have the same time unit and that the laws can hold together.
 - The functions `next` and `before` shift a time value, and `month_of` converts a `Day` to a `Month`.
 - `assuming <unknowns>` at the end of an `assume`, `inv`, `prop`, `fair`, or `law` statement names the unknowns that it depends on, as it does for a clause, a rule, a constant, a computed value, and a screen.
@@ -274,6 +303,8 @@ The forms mean:
 - A run of one machine starts with `<Machine> = <State>`, lists events by name, and ends with one state of the same machine.
 - The conjuncts after the start state give values to enums and constants. The run is replayed once for every world that satisfies them, and it passes only when every replay passes.
 - A run of several machines writes each event as `<Machine>.<Event>` and names a state for each machine at the start.
+- A run of several machines writes an event without a machine by its name alone, and a run that lists only events without a machine is a run of several machines too.
+- A run applies the clause of an event that holds, or its `else` clause when no other clause holds. A `reject` or an event with no clause that holds fails the run, and `ignore` and `accept` change nothing.
 
 A guard that reads a constant is false in a run that gives the constant no value, and so is the condition of a change that reads a value that the run does not give, so the run refuses the event. A run of several machines cannot name the copy of one instance.
 
@@ -344,6 +375,7 @@ The entries mean:
 - `<Entity>.<field>`, `<Machine>.<Event>`, and `<Machine>.<Counter>` label a member. A field and an event also take `why`, and the rationale of an event covers every clause of it.
 - `<Machine>.<Event>.<tag>` and the tag of a rule attach a rationale to a clause or a rule, and `after` records a time limit of a clause as text.
 - `<Machine>.<Event>.else` names the `else` clause of an event, and `<Machine>.else` names the `else` clause of the machine declaration. `<Machine>.else` takes only `why`, which becomes the rationale of that clause in every event that receives it.
+- `<Event>` labels an event without a machine and takes `why`, `<Event>.<tag>` attaches a rationale and an `after` to a clause of it, and `<Event>.else` names its `else` clause.
 - `mixed` labels the extra value of a derivation.
 
 An entry can name a definition that the module imports. An entry that names nothing in the module is a syntax error, and so is an entry that gives a name a label or a rationale that the name cannot hold or gives one attribute twice.
@@ -381,7 +413,7 @@ The parts mean:
 
 - `screen <Name> @<openers> { … }` declares a screen, and the `@` list names the actors or permissions that open it.
 - `shows` lists what the screen displays, which are fields written as `<Entity>.<field>`, enums, machines, counters, and derived values.
-- `triggers` lists the events that the screen causes, each written as `<Machine>.<Event>`.
+- `triggers` lists the events that the screen causes, each written as `<Machine>.<Event>` or as the name of an event without a machine.
 - `assuming` names the unknowns that the screen depends on. A design file declares no unknown of its own.
 - An opener, a shown item, and a triggered event are the links of a screen. A link names a definition of any module in the directory, so one screen spans several modules and several screens share one event.
 - In the `text` block, `design` labels the file, `<Screen>` takes a label and a `note`, and `<Screen>.<link>` takes a `note`, where the link is written as the screen lists it.
@@ -404,13 +436,13 @@ A finding is one hole or one note that the compiler reports about a module, with
 - `UNDEFINED`: a name is used but not defined, a clause sets a field without the `var` mark, a counter of another machine, or an imported machine, a value is outside the set of a field, or a `fair` statement names an event whose guard reads a free value.
 - `DUPLICATE`: a name or enum value is defined twice.
 - `CONTRADICTION`: two rules or two clauses give different outcomes for the same case, two changes of one clause set one variable to different values, the assumptions exclude every case, or two laws cannot hold together.
-- `UNCOVERED`: a combination of actor, action, entity, and condition world, or a state, event, and guard world, has no rule.
-- `OWNERLESS`: a transition has no actor.
+- `UNCOVERED`: a combination of actor, action, entity, and condition world, a state, event, and guard world, or an event without a machine and a guard world, has no rule.
+- `OWNERLESS`: a transition or a clause that accepts an event has no actor.
 - `INAPPLICABLE`: a rule applies an action to an actor or entity that the action declaration excludes.
 - `UNREACHABLE`: a state cannot be reached from the initial state once guards and counters are applied.
 - `TRAP`: a state cannot reach a final state, or in a cyclic machine cannot return to the initial state.
 - `UNHANDLED`: a state that is not final has no clause for an event.
-- `SCENARIO_FAILED`: a run is refused by the machine or ends in a different state than expected.
+- `SCENARIO_FAILED`: a run is refused by a machine or by an event without a machine, or ends in a different state than expected.
 - `UNIT_MISMATCH`: a law compares values of different time units, or a formula orders values that are not numbers.
 - `INVARIANT_VIOLATED`: an invariant fails in some reachable combination of machine states, and the message gives the event path.
 - `ASSERTION_FAILED`: a `prop` statement fails, and the message gives the event path or the events that can repeat forever.
@@ -429,7 +461,7 @@ The non-blocking kinds are notes:
 - `LABEL_DIFFERS`: two modules label one name differently.
 - `REDECLARED`: two files declare one unknown, so the modules ask the question twice instead of sharing it through `import`.
 - `DEPRECATED`: a module holds a screen, which a later release refuses.
-- `UNTRIGGERED`: a permission causes an event that no screen triggers. `pdl consistency` reports it once the plan has a design file, and it leaves out an event that only actors cause, because an actor can be a background job without a screen.
+- `UNTRIGGERED`: a permission causes an event of a machine or an event without a machine that no screen triggers. `pdl consistency` reports it once the plan has a design file, and it leaves out an event that only actors cause, because an actor can be a background job without a screen.
 
 Each kind except `UNREFERENCED`, `LABEL_DIFFERS`, `REDECLARED`, `DEPRECATED`, and `UNTRIGGERED` bounds the level that a module reaches. A module reaches a level when no finding bounds that level or a lower one. The levels, from the lowest, are:
 
@@ -442,7 +474,7 @@ Each kind except `UNREFERENCED`, `LABEL_DIFFERS`, `REDECLARED`, `DEPRECATED`, an
 
 ## Modules of one plan
 
-A plan splits into modules that the compiler builds one at a time, and `pdl consistency` compares them. Entities of the same name may list different fields, because a module lists only the slice of an entity that it uses, and a term is a stub that another module may model. Two modules conflict when they define one name as different kinds of thing, give an enum different values or stored texts, give a field different types, declare different keys, fix a shared field in one module only, give a constant different ranges, give one actor different permissions, describe one machine differently, or give one unknown a different policy, provisional decision, `verified` flag, or `open` flag, where an omitted flag means `no`. Whether an entity is passive and which actors and entities an action names may differ, because each module covers the permission rules of its own slice. The source of an unknown may differ, because one question can come from several places.
+A plan splits into modules that the compiler builds one at a time, and `pdl consistency` compares them. Entities of the same name may list different fields, because a module lists only the slice of an entity that it uses, and a term is a stub that another module may model. Two modules conflict when they define one name as different kinds of thing, give an enum different values or stored texts, give a field different types, declare different keys, fix a shared field in one module only, give a constant different ranges, give one actor different permissions, describe one machine differently, each declare an event without a machine of the same name in their own file, which a plan defines once, or give one unknown a different policy, provisional decision, `verified` flag, or `open` flag, where an omitted flag means `no`. Whether an entity is passive and which actors and entities an action names may differ, because each module covers the permission rules of its own slice. The source of an unknown may differ, because one question can come from several places.
 
 `pdl consistency` also reads the design files of the plan. A screen that two design files define, or that shares its name with a definition of a module, is a conflict.
 
