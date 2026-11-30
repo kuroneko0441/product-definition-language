@@ -8,6 +8,7 @@ from .model import (
     And,
     Atom,
     Can,
+    Change,
     EnumDefinition,
     Eventually,
     Exists,
@@ -31,6 +32,7 @@ NONE = "none"
 THIS = "this"
 
 Problem = tuple[str, str, int, tuple[str, ...]]
+Assignment = tuple[str, str]
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,15 @@ class Leaf:
     type: str = ""
     # A constant that stands for a parameter of an event keeps every value that the parameter ranges over.
     domain: tuple[str, ...] = ()
+
+
+@dataclass
+class Choice:
+    """The assignments of one change that depend on the case, of which a case takes one alternative or none."""
+
+    alternatives: list[tuple[Formula, list[Assignment]]]
+    # The condition under which one alternative always holds, or None when every alternative can fail together.
+    covered: Formula | None = None
 
 
 def chosen_variable(owner: str, event: str, parameter: str) -> str:
@@ -74,6 +85,45 @@ def decided(formula: Formula) -> bool | None:
             return deciding
         return None if None in parts else not deciding
     return None
+
+
+def flattened(formula: Formula) -> list[Formula]:
+    """Returns the formulas that all hold exactly when the formula holds."""
+    if isinstance(formula, And):
+        return [part for operand in formula.operands for part in flattened(operand)]
+    return [formula]
+
+
+def implied(formula: Formula, held: list[Formula]) -> bool:
+    """Tells whether the formula holds whenever the held formulas do, by their structure alone, so a False answer promises nothing."""
+    if formula in held:
+        return True
+    if isinstance(formula, And):
+        return all(implied(operand, held) for operand in formula.operands)
+    if isinstance(formula, Or):
+        return any(implied(operand, held) for operand in formula.operands)
+    return False
+
+
+def joined(choices: list[Choice]) -> list[Choice]:
+    """Returns the choices with those that depend on one condition as one choice, so a clause is copied once for the condition."""
+    result: list[Choice] = []
+    for choice in choices:
+        single = len(choice.alternatives) == 1 and choice.covered is None
+        same = next(
+            (
+                kept
+                for kept in result
+                if single and len(kept.alternatives) == 1 and kept.covered is None and kept.alternatives[0][0] == choice.alternatives[0][0]
+            ),
+            None,
+        )
+        if same is None:
+            result.append(Choice(list(choice.alternatives), choice.covered))
+        else:
+            condition, assignments = same.alternatives[0]
+            same.alternatives[0] = (condition, [*assignments, *choice.alternatives[0][1]])
+    return result
 
 
 def settled(conditions: list[Formula]) -> list[Formula] | None:
@@ -429,7 +479,30 @@ class Expander:
             raise ExpansionError(f"{path} is not a var field, so a clause cannot set it", path)
         return leaf, False
 
-    def change(self, path: str, value: str, environment: dict[str, Leaf], line: int) -> tuple[str, str]:
+    def copied(
+        self, path: str, leaf: Leaf, value: str, environment: dict[str, Leaf], line: int
+    ) -> tuple[list[tuple[list[Formula], Assignment]], bool]:
+        """Returns one assignment for each value that a copied field may hold, with the comparison that names the value."""
+        cases = self.expand_term(value, environment, line)
+        assignments: list[tuple[list[Formula], Assignment]] = []
+        for conditions, source in cases:
+            if source.kind != "var" or source.type == "counter" or "." in source.type:
+                raise ExpansionError(f"{value} is not a field of an instance, so a clause cannot copy it into {path}", path, value)
+            if source.type != leaf.type:
+                raise ExpansionError(f"{value} holds {source.type}, which is not the type of {path}", path, value)
+            unfit = [option for option in source.domain if option not in leaf.domain]
+            if unfit:
+                raise ExpansionError(f"value {unfit[0]} of {value} is not a value of {path}", path, value, unfit[0])
+            assignments += [([*conditions, Atom(source.text, "=", option)], (leaf.text, option)) for option in source.domain]
+        return assignments, len(cases) == 1 and not cases[0][0]
+
+    def change(
+        self, path: str, value: str, environment: dict[str, Leaf], line: int
+    ) -> tuple[list[tuple[list[Formula], Assignment]], bool]:
+        """Returns the assignments of a change, each with the conditions it depends on, and whether one of them holds in every case.
+
+        A literal value or a parameter gives one assignment without a condition, and a copied field gives one for each value it may hold.
+        """
         name = path.rpartition(".")[2]
         refused = f"{path} is refused, because machine {name} is imported and a module changes only the machines it declares"
         try:
@@ -440,6 +513,10 @@ class Expander:
             raise
         if machine and self.foreign(name, line):
             raise ExpansionError(refused, path)
+        if "." in value:
+            if machine:
+                raise ExpansionError(f"a clause sets {path} to a state, not to the value of {value}", path, value)
+            return self.copied(path, leaf, value, environment, line)
         argument = environment.get(value)
         if argument is not None and argument.domain:
             if machine:
@@ -453,42 +530,117 @@ class Expander:
             value = argument.text
         if value not in leaf.domain:
             raise ExpansionError(f"{value} is not a {'state' if machine else 'value'} of {path}", path, value)
-        return leaf.text, value
+        return [([], (leaf.text, value))], True
 
     def updates(
         self, transition: Transition, environment: dict[str, Leaf], owner: tuple[str, ...]
-    ) -> list[tuple[str, str]]:
-        resolved = []
+    ) -> tuple[list[Assignment], list[Choice]]:
+        """Returns the assignments of the changes of this and of named instances that hold in any case and those that depend on a copied value."""
+        certain: list[Assignment] = []
+        choices: list[Choice] = []
         for path, value in transition.updates:
             try:
-                resolved.append(self.change(path, value, environment, transition.line))
+                cases, whole = self.change(path, value, environment, transition.line)
             except ExpansionError as error:
                 self.problems.append(("UNDEFINED", str(error), transition.line, (*owner, *error.subject)))
-        return resolved
+                continue
+            if len(cases) == 1 and not cases[0][0]:
+                certain.append(cases[0][1])
+            else:
+                alternatives = [(conjunction(conditions), [assignment]) for conditions, assignment in cases]
+                choices.append(Choice(alternatives, truth(True) if whole else None))
+        return certain, choices
+
+    def bindings(self, change: Change, environment: dict[str, Leaf]) -> list[dict[str, Leaf]]:
+        """Returns the environment of each combination of instances that the variables of a change for every instance name."""
+        bound = [(change.variable, change.entity), *change.others]
+        for _, entity in bound:
+            if entity not in self.atoms:
+                reason = "has no scope" if entity in self.entities else "is not defined"
+                raise ExpansionError(f"entity {entity} of the change {reason}", entity)
+        return [
+            {**environment, **{name: Leaf("const", atom, entity) for (name, entity), atom in zip(bound, atoms)}}
+            for atoms in product(*(self.atoms[entity] for _, entity in bound))
+        ]
 
     def every(
         self, transition: Transition, environment: dict[str, Leaf], owner: tuple[str, ...]
-    ) -> tuple[list[tuple[str, str]], list[tuple[Formula, tuple[str, str]]]]:
-        """Returns the assignments of the changes for every instance that hold in any case and those that hold under a condition."""
-        certain: list[tuple[str, str]] = []
-        conditional: list[tuple[Formula, tuple[str, str]]] = []
+    ) -> tuple[list[Assignment], list[Choice]]:
+        """Returns the assignments of the changes for every instance that hold in any case and those that depend on a condition or a copied value."""
+        certain: list[Assignment] = []
+        choices: list[Choice] = []
         for change in transition.changes:
             try:
-                if change.entity not in self.atoms:
-                    reason = "has no scope" if change.entity in self.entities else "is not defined"
-                    raise ExpansionError(f"entity {change.entity} of the change {reason}", change.entity)
-                for atom in self.atoms[change.entity]:
-                    inner = {**environment, change.variable: Leaf("const", atom, change.entity)}
-                    assignment = self.change(change.path, change.value, inner, transition.line)
+                for inner in self.bindings(change, environment):
+                    cases, whole = self.change(change.path, change.value, inner, transition.line)
                     condition = truth(True) if change.condition is None else self.expand(change.condition, inner, transition.line)
                     holds = decided(condition)
-                    if holds is None:
-                        conditional.append((condition, assignment))
-                    elif holds:
-                        certain.append(assignment)
+                    if holds is False:
+                        continue
+                    if len(cases) == 1 and not cases[0][0]:
+                        if holds:
+                            certain.append(cases[0][1])
+                        else:
+                            choices.append(Choice([(condition, [cases[0][1]])]))
+                        continue
+                    outer = [] if holds else [condition]
+                    alternatives = [(conjunction([*outer, *conditions]), [assignment]) for conditions, assignment in cases]
+                    choices.append(Choice(alternatives, (truth(True) if holds else condition) if whole else None))
             except ExpansionError as error:
                 self.problems.append(("UNDEFINED", str(error), transition.line, (*owner, *error.subject)))
-        return certain, conditional
+        return certain, choices
+
+    def values_at(self, name: str) -> list[str] | None:
+        """Returns the values of a variable of the expanded module, or None for a name that is no variable."""
+        if name in self.variables:
+            return self.variables[name].values
+        atom, _, member = name.partition(".")
+        machine = self.bound.get(self.atom_types.get(atom, ""), {}).get(member)
+        return list(machine.states) if machine is not None else self.domain(name)
+
+    def excluded(self, held: list[Formula], denied: list[Formula]) -> bool:
+        """Tells whether no case lets the held formulas hold while the denied ones fail.
+
+        It compares the formulas by their structure alone, so True is certain and False promises nothing.
+        """
+        values: dict[str, str] = {}
+        for formula in held:
+            if decided(formula) is False:
+                return True
+            if not isinstance(formula, Atom) or formula.operator != "=":
+                continue
+            domain = self.values_at(formula.left)
+            if domain is None or formula.right not in domain or self.values_at(formula.right) is not None:
+                continue
+            if values.setdefault(formula.left, formula.right) != formula.right:
+                return True
+        unequal = (formula for formula in held if isinstance(formula, Atom) and formula.operator == "!=")
+        if any(values.get(formula.left) == formula.right for formula in unequal):
+            return True
+        return any(implied(formula, held) for formula in denied)
+
+    def cells(self, conditions: list[Formula], choices: list[Choice]) -> list[tuple[list[Formula], list[Assignment]]]:
+        """Returns the guard and the assignments of each way to take one alternative or none of every choice.
+
+        It leaves out a way that no case allows, as far as the structure of the conditions shows it.
+        """
+        found: list[tuple[list[Formula], list[Assignment]]] = []
+
+        def descend(position: int, guard: list[Formula], assignments: list[Assignment], held: list[Formula], denied: list[Formula]) -> None:
+            if position == len(choices):
+                found.append((guard, assignments))
+                return
+            choice = choices[position]
+            for condition, assigned in choice.alternatives:
+                taken = [*held, *flattened(condition)]
+                if not self.excluded(taken, denied):
+                    descend(position + 1, [*guard, condition], [*assignments, *assigned], taken, denied)
+            refused = [choice.covered] if choice.covered is not None else [condition for condition, _ in choice.alternatives]
+            if not self.excluded(held, [*denied, *refused]):
+                descend(position + 1, [*guard, *(Not(condition) for condition in refused)], assignments, held, [*denied, *refused])
+
+        descend(0, [], [], [part for condition in conditions for part in flattened(condition)], [])
+        return found
 
     def transitions(
         self, machine: Machine, transition: Transition, environment: dict[str, Leaf], prefix: str
@@ -529,22 +681,23 @@ class Expander:
         name = prefix + machine.name
         owner = (name, transition.source, transition.event, transition.target) if transition.source else (transition.event,)
         certain, conditional = self.every(transition, environment, owner)
+        conditions = self.formulas(transition.conditions, environment, transition.line, owner)
+        plain, copied = self.updates(transition, environment, owner)
         base = replace(
             transition,
-            conditions=self.formulas(transition.conditions, environment, transition.line, owner),
-            updates=[*self.updates(transition, environment, owner), *certain],
+            conditions=conditions,
+            updates=[*plain, *certain],
             effects=[
                 (prefix + counter if counter in machine.counters else counter, operator, amount)
                 for counter, operator, amount in transition.effects
             ],
         )
-        copies = []
-        for variant, chosen in enumerate(product((True, False), repeat=len(conditional))):
-            guard = [condition if taken else Not(condition) for (condition, _), taken in zip(conditional, chosen)]
-            updates = [*base.updates, *(assignment for (_, assignment), taken in zip(conditional, chosen) if taken)]
+        copies: list[Transition] = []
+        for guard, assignments in self.cells(conditions, joined([*copied, *conditional])):
+            updates = [*base.updates, *assignments]
             reached = [value for variable, value in updates if variable == name]
             target = reached[0] if transition.stays and reached else base.target
-            copies.append(replace(base, conditions=[*base.conditions, *guard], updates=updates, target=target, variant=variant))
+            copies.append(replace(base, conditions=[*conditions, *guard], updates=updates, target=target, variant=len(copies)))
         return copies
 
     def machine(self, machine: Machine, atom: str, replica: bool) -> Machine:

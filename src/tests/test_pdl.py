@@ -15,7 +15,8 @@ from pdl.project import beside, compare, load
 from pdl.render import render, render_design
 from pdl import syntax
 from pdl.format import to_text
-from pdl.model import And, Atom, Change, Design, Module
+from pdl.model import And, Atom, Change, Design, ForAll, Module, Not
+from pdl.solver import Encoder
 from pdl.syntax import PdlSyntaxError, parse_module
 
 LIBRARY = """
@@ -4142,6 +4143,226 @@ class ParameterTest(unittest.TestCase):
         parsed = syntax.parse(design)
         assert isinstance(parsed, Design)
         self.assertEqual(compare([(Path("a.pdl"), parse_module(CAUSES))], [(Path("d.pdl"), parsed)]), [])
+
+
+COPIES = """module copies
+actor Operator
+Flag : {Off, On}
+Row key (id) passive {
+    id: Text
+    flag: Flag fixed
+    kept: Flag? var init none
+    seen: Flag? var init none
+}
+scope Row 2
+Line of Row : {Absent, Present} init Absent final {Present}
+Line.Add @Operator {
+    Line = Absent => Line' = Present & this.kept' = this.flag
+    else reject
+}
+event Look @Operator {
+    => all r in Row, s in Row: r != s & s.Line = Present => r.seen' = s.flag
+}
+inv kept_is_flag: all r in Row: r.kept != none => r.kept = r.flag
+inv seen_is_other: all r in Row: all s in Row: r != s & r.seen != none => r.seen = s.flag
+"""
+SEEN_IS_OTHER = "inv seen_is_other: all r in Row: all s in Row: r != s & r.seen != none => r.seen = s.flag\n"
+COPIES_ADD = "this.kept' = this.flag"
+COPIES_LOOK = "all r in Row, s in Row: r != s & s.Line = Present => r.seen' = s.flag"
+
+
+class CopiedFieldTest(unittest.TestCase):
+    def findings(self, text: str) -> list[tuple[str, str]]:
+        return [(f.kind, f.message) for f in check(parse_module(text)) if f.blocking]
+
+    def error(self, text: str) -> str:
+        with self.assertRaises(PdlSyntaxError) as raised:
+            parse_module(text)
+        return raised.exception.message
+
+    def test_a_change_copies_the_value_that_a_field_holds_before_the_step(self):
+        reached = "".join(f"prop {name}_{value}: reachable all r in Row: r.{name} = {value}\n" for name in ("kept", "seen") for value in ("Off", "On"))
+        self.assertEqual(self.findings(COPIES + reached), [])
+        literal = COPIES.replace(COPIES_ADD, "this.kept' = On")
+        self.assertEqual([kind for kind, _ in self.findings(literal)], ["INVARIANT_VIOLATED"])
+        own = COPIES.replace(COPIES_LOOK, "all r in Row, s in Row: s.Line = Present => r.seen' = r.flag")
+        self.assertEqual([kind for kind, _ in self.findings(own)], ["INVARIANT_VIOLATED"])
+
+    def test_two_fields_that_a_clause_copies_into_each_other_trade_their_values(self):
+        trade = "event Trade @Operator {\n    => all r in Row, s in Row: r != s & r.Line = Present & s.Line = Present => r.kept' = s.kept\n}\n"
+        traded = "all r in Row: all s in Row: r != s & r.Line = Present & s.Line = Present => "
+        kept = traded + "(r.kept = r.flag & s.kept = s.flag) | (r.kept = s.flag & s.kept = r.flag)"
+        text = COPIES.replace("inv kept_is_flag: all r in Row: r.kept != none => r.kept = r.flag\n", "") + trade
+        self.assertEqual(self.findings(text + f"inv traded_or_kept: {kept}\n"), [])
+        self.assertEqual([kind for kind, _ in self.findings(text + f"inv never_traded: {traded}r.kept = r.flag\n")], ["INVARIANT_VIOLATED"])
+
+    def test_the_copy_example_of_the_reference_builds_clean(self):
+        from pdl.reference import reference
+
+        section = reference().split("## Machines and transition relations", 1)[1].split("## Instances and paths", 1)[0]
+        example = next(block for block in section.split("```")[1::2] if "event Share" in block)
+        module = parse_module("module m\nactor Editor\n" + example)
+        self.assertEqual(check(module), [])
+        self.assertEqual(module.requests[0].transitions[0].changes[0].others, [("s", "Row")])
+
+    def test_a_copy_is_parsed_as_a_path_and_a_change_binds_several_instances(self):
+        module = parse_module(COPIES)
+        self.assertEqual(module.machines[0].transitions[0].updates, [("this.kept", "this.flag")])
+        condition = And([Atom("r", "!=", "s"), Atom("s.Line", "=", "Present")])
+        self.assertEqual(module.requests[0].transitions[0].changes, [Change("r", "Row", "r.seen", "s.flag", condition, [("s", "Row")])])
+        three = parse_module(COPIES.replace(COPIES_LOOK, "all r in Row, s in Row, t in Row: r.seen' = t.flag"))
+        self.assertEqual(three.requests[0].transitions[0].changes, [Change("r", "Row", "r.seen", "t.flag", None, [("s", "Row"), ("t", "Row")])])
+
+    def test_the_module_with_a_copy_is_written_back(self):
+        printed = to_text(parse_module(COPIES))
+        self.assertIn(f"Line = Absent => Line' = Present & {COPIES_ADD}", printed)
+        self.assertIn(f"=> {COPIES_LOOK}", printed)
+        self.assertEqual(to_text(parse_module(printed)), printed)
+
+    def test_a_clause_is_copied_once_for_each_value_of_the_copied_field(self):
+        expanded = expand(parse_module(COPIES))[0]
+        added = [t for t in expanded.machines[0].transitions if t.event == "Add"]
+        self.assertEqual([(t.variant, t.conditions, t.updates) for t in added], [
+            (0, [Atom("Row1.flag", "=", "Off")], [("Row1.kept", "Off")]),
+            (1, [Atom("Row1.flag", "=", "On")], [("Row1.kept", "On")]),
+        ])
+        looked = expanded.requests[0].transitions
+        self.assertEqual(sorted(dict(t.updates).get("Row1.seen", "") for t in looked), ["", "", "", "Off", "Off", "Off", "On", "On", "On"])
+        self.assertEqual(len({t.line for t in looked}), 1)
+
+    def test_a_copy_through_a_reference_that_is_none_changes_nothing(self):
+        linked = COPIES.replace("flag: Flag fixed", "flag: Flag fixed\n    other: Row? fixed").replace(COPIES_ADD, "this.kept' = this.other.flag")
+        linked = linked.replace("inv kept_is_flag: all r in Row: r.kept != none => r.kept = r.flag", "inv kept_is_flag: all r in Row: r.kept != none => r.kept = r.other.flag")
+        self.assertEqual(self.findings(linked + "prop stays_none: reachable all r in Row: r.Line = Present & r.kept = none\n"), [])
+        transitions = expand(parse_module(linked))[0].machines[0].transitions
+        self.assertIn([], [t.updates for t in transitions if t.event == "Add"])
+
+    def test_two_copies_that_give_one_field_different_values_contradict(self):
+        both = COPIES.replace(COPIES_LOOK, "all r in Row, s in Row: r.seen' = s.flag").replace(SEEN_IS_OTHER, "")
+        self.assertEqual(self.findings(both), [("CONTRADICTION", "the changes of the clause set Row1.seen to Off and On in one step")])
+
+    def test_the_copied_value_fits_the_field(self):
+        required = COPIES.replace("kept: Flag? var init none", "kept: Flag var init Off").replace(COPIES_ADD, "this.kept' = this.seen")
+        self.assertIn(("UNDEFINED", "value none of this.seen is not a value of this.kept"), self.findings(required))
+        twin = COPIES.replace("Flag : {Off, On}", "Flag : {Off, On}\nTwin : {Off, On}").replace("seen: Flag? var init none", "seen: Twin? var init none")
+        self.assertEqual(self.findings(twin.replace(SEEN_IS_OTHER, "")), [("UNDEFINED", "s.flag holds Flag, which is not the type of r.seen")])
+        for change, message in (
+            ("this.kept' = this.Line", "this.Line is not a field of an instance, so a clause cannot copy it into this.kept"),
+            ("this.kept' = this.id", "Row.id has the type Text, which a formula cannot read"),
+            ("this.kept' = that.flag", "that in that.flag is not a bound variable or an entity instance"),
+        ):
+            with self.subTest(change=change):
+                self.assertIn(("UNDEFINED", message), self.findings(COPIES.replace(COPIES_ADD, change)))
+        unscoped = COPIES.replace(COPIES_LOOK, "all r in Row, s in Crate: r.seen' = s.flag")
+        self.assertIn(("UNDEFINED", "entity Crate of the change is not defined"), self.findings(unscoped))
+
+    def test_a_copy_sets_a_field_and_never_a_machine_or_a_counter(self):
+        refused = (
+            ("Line' = Present & this.kept' = this.flag", "Line' = this.flag", "a clause copies the value of this.flag into a var field of an instance, not into Line"),
+            ("Line' = Present & this.kept' = this.flag", "this.Line' = this.flag", "a clause sets Line to a state, not to the value of this.flag"),
+            (COPIES_LOOK, "all r in Row, r in Row: r.seen' = r.flag", "the change binds r twice"),
+            (COPIES_LOOK, "all r in Row, s in Row: s.seen' = r.flag", "the change of all r in Row sets a machine or a field of r, written as r.<name>"),
+        )
+        for old, new, message in refused:
+            with self.subTest(change=new):
+                self.assertIn(message, self.error(COPIES.replace(old, new)))
+        state = COPIES.replace(COPIES_LOOK, "all r in Row, s in Row: r != s => r.Line' = s.flag")
+        self.assertIn(("UNDEFINED", "a clause sets r.Line to a state, not to the value of s.flag"), self.findings(state))
+        parameter = COPIES.replace("event Look @Operator {", "event Look(s in Row) @Operator {")
+        self.assertIn("parameter s of Look is bound again by a quantifier of the event", self.error(parameter))
+
+    def test_the_document_shows_a_copy(self):
+        labels = 'text {\nRow "행"\nRow.flag "표시"\nRow.kept "보관한 표시"\nRow.seen "본 표시"\nLine "행 상태"\nLine.Add "추가"\nLook "보기"\n}\n'
+        module = parse_module(COPIES + labels)
+        korean = render(module, check(module))
+        self.assertIn("(값 변경: 보관한 표시 = 표시)", korean)
+        self.assertIn("행 r, 행 s마다 r가 's'가 아니고 s.Line가 'Present'일 때 본 표시 = s의 표시", korean)
+        english = render(module, check(module), "en")
+        self.assertIn("this.flag", english)
+        self.assertIn("every Row r, Row s where r is not s and s.Line is Present: Flag = s.flag", english)
+        unconditional = parse_module(COPIES.replace(COPIES_LOOK, "all r in Row: r.seen' = r.flag") + labels)
+        self.assertIn("행 r마다 본 표시 = r의 표시", render(unconditional, []))
+        self.assertIn("every Row r: Flag = r.flag", render(unconditional, [], "en"))
+
+
+SPLITS = """module splits
+actor Operator
+Flag : {Off, On}
+Row key (id) passive {
+    id: Text
+    flag: Flag var init Off
+    mark: Flag var init Off
+}
+scope Row 1
+Line of Row : {Absent, Present, Gone} init Absent final {Gone}
+Line.Add @Operator {
+    Line = Absent => Line' = Present
+    else reject
+}
+Line.Drop @Operator {
+    Line = Present => Line' = Gone
+    else reject
+}
+event Sweep @Operator {
+    => CHANGES
+}
+"""
+
+
+class ClauseSplitTest(unittest.TestCase):
+    def swept(self, changes: str) -> list[tuple[list, list[tuple[str, str]]]]:
+        request = expand(parse_module(SPLITS.replace("CHANGES", changes)))[0].requests[0]
+        return [(transition.conditions, transition.updates) for transition in request.transitions]
+
+    def test_changes_under_one_condition_are_taken_or_left_together(self):
+        copies = self.swept("(all r in Row: r.Line = Present => r.flag' = On) & all r in Row: r.Line = Present => r.mark' = On")
+        present = Atom("Row1.Line", "=", "Present")
+        self.assertEqual(copies, [([present], [("Row1.flag", "On"), ("Row1.mark", "On")]), ([Not(present)], [])])
+
+    def test_conditions_that_name_two_values_of_one_variable_are_never_taken_together(self):
+        copies = self.swept("(all r in Row: r.Line = Present => r.flag' = On) & all r in Row: r.Line = Gone => r.mark' = On")
+        self.assertEqual(
+            [updates for _, updates in copies], [[("Row1.flag", "On")], [("Row1.mark", "On")], []]
+        )
+
+    def test_a_condition_that_another_taken_condition_implies_is_never_left(self):
+        copies = self.swept("(all r in Row: r.Line = Present => r.flag' = On) & all r in Row: r.Line = Present & r.flag = Off => r.mark' = On")
+        self.assertEqual([updates for _, updates in copies], [[("Row1.flag", "On"), ("Row1.mark", "On")], [("Row1.flag", "On")], []])
+
+    def test_conditions_that_the_structure_does_not_relate_keep_every_combination(self):
+        copies = self.swept("(all r in Row: r.Line = Present => r.flag' = On) & all r in Row: r.flag = Off => r.mark' = On")
+        self.assertEqual(len(copies), 4)
+
+    def test_the_findings_do_not_depend_on_the_combinations_that_are_left_out(self):
+        for changes in (
+            "(all r in Row: r.Line = Present => r.flag' = On) & all r in Row: r.Line = Gone => r.mark' = On",
+            "(all r in Row: r.Line = Present => r.flag' = On) & all r in Row: r.Line = Present => r.flag' = Off",
+        ):
+            with self.subTest(changes=changes):
+                found = [(f.kind, f.message) for f in check(parse_module(SPLITS.replace("CHANGES", changes))) if f.blocking]
+                expected = [("CONTRADICTION", "the changes of the clause set Row1.flag to On and Off in one step")] if "Off" in changes.split("&")[1] else []
+                self.assertEqual(found, expected)
+
+
+class SharedEncodingTest(unittest.TestCase):
+    def test_a_formula_that_a_query_holds_twice_is_encoded_once(self):
+        encoder = Encoder({"A": ["Off", "On"]})
+        environment = {"A": z3.Int("A")}
+        part = Atom("A", "=", "On")
+        shared: dict = {}
+        first = encoder.encode(And([part, part]), environment, None, shared)
+        self.assertEqual(len(shared), 2)
+        self.assertIs(encoder.encode(part, environment, None, shared), shared[id(part)])
+        self.assertTrue(z3.eq(first, encoder.encode(And([part, part]), environment)))
+
+    def test_a_formula_under_a_quantifier_is_encoded_for_each_value(self):
+        encoder = Encoder({"A": ["Off", "On"], "Flag": ["Off", "On"]})
+        environment = {"A": z3.Int("A")}
+        body = Atom("A", "=", "v")
+        shared: dict = {}
+        encoded = encoder.encode(ForAll("v", "Flag", body), environment, None, shared)
+        self.assertNotIn(id(body), shared)
+        self.assertTrue(z3.eq(encoded, z3.And(environment["A"] == 0, environment["A"] == 1)))
 
 
 if __name__ == "__main__":

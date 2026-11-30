@@ -159,7 +159,8 @@ class Writer:
         updates += [f"{path}' = {value}" for path, value in item.updates]
         for number, change in enumerate(item.changes, start=1):
             condition = "" if change.condition is None else f"{formula_source(change.condition, PRECEDENCE[Implies] + 1)} => "
-            text = f"all {change.variable} in {change.entity}: {condition}{change.path}' = {change.value}"
+            bound = ", ".join(f"{name} in {entity}" for name, entity in ((change.variable, change.entity), *change.others))
+            text = f"all {bound}: {condition}{change.path}' = {change.value}"
             updates.append(text if number == len(item.changes) else f"({text})")
         return " & ".join(updates) or "accept"
 

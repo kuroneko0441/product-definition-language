@@ -160,6 +160,38 @@ The parameters follow these rules:
 - An event with parameters stands for one event for each combination of their values. The checker copies each clause once for each combination of the parameters that the clause reads, drops a copy whose guard cannot hold, and counts the copies as one clause.
 - The clauses cover every case and agree for each combination of values, and `else` covers the remaining cases for every value. A finding about coverage names the values, such as `Report.RecordCause.c=none`.
 
+A change copies the value that another field holds. A row keeps its own mark when it is added, and `Share` gives every draft row the mark of a row that is already added:
+
+```
+Mark : {Plain, Starred}
+Row key (id) passive {
+    id: Text
+    mark: Mark fixed
+    kept: Mark? var init none
+    shared: Mark? var init none
+}
+scope Row 2
+Line of Row : {Draft, Added} init Draft final {Added}
+Line.Add @Editor {
+    Line = Draft => Line' = Added & this.kept' = this.mark
+    else reject
+}
+event Share @Editor {
+    => all r in Row, s in Row: r != s & r.Line = Draft & s.Line = Added => r.shared' = s.kept
+}
+```
+
+A copy follows these rules:
+
+- `this.<field>' = <path>` and `<Instance>.<field>' = <path>` copy the value of the field that the path reads into a `var` field. The path starts with `this`, a named instance, a parameter that names an instance, or a variable of the change, and it reads a field as a path in a guard does.
+- `all x in <Entity>, y in <Entity>: <formula> => x.<field>' = y.<field>` binds several instances and applies the change to each combination of them for which the formula holds. The change sets a machine or a field of the first variable, and the formula and the copied path read every variable.
+- A copy reads the field before the step, so two fields that one clause copies into each other trade their values.
+- The copied field and the field that the change sets hold the same enum or entity. Every value of the copied field is a value of the field that the change sets, so a copy of a field with `?` into a field without it is `UNDEFINED`.
+- A copy through a reference that is `none` changes nothing.
+- A clause copies a field into a `var` field. A copy into a machine or a counter is a syntax error or `UNDEFINED`, and a copy of the state of a machine or of a counter is `UNDEFINED`.
+- The checker copies a clause once for each value that the copied field can hold, as it does for a parameter, and counts the copies as one clause.
+- Two instances that give one field different values in one step are a `CONTRADICTION`, like two changes that set one variable to different values. The formula of the change therefore allows one source for each instance, as `r != s` does in a scope of two instances.
+
 ## Instances and paths
 
 A machine of an entity runs once for each instance, and a formula reads the fields of an instance through a path:
@@ -179,7 +211,7 @@ The parts mean:
 - A field marked `fixed` keeps its value for the whole run.
 - A field marked `var init <Value>` starts at the given value and changes only when a clause sets it. The initial value is required, as it is for a machine.
 - A field with neither mark changes between transitions like an enum variable.
-- A clause sets a `var` field to a literal value or to a parameter of the event. It cannot copy another field, and it cannot set a field that it reaches through a reference.
+- A clause sets a `var` field to a literal value, to a parameter of the event, or to the value that another field holds. It cannot set a field that it reaches through a reference.
 - A path such as `o.dealer.grade` reads a field through a reference, and a comparison through a `none` reference is false.
 - `o.<Machine>` and `o.<Counter>` read the state and the counters of the copy that belongs to the instance `o`.
 - `this` names the instance of the copy inside its clauses, the entity of a `permit` or `forbid` rule inside its condition, and the first instance in a run of the machine.

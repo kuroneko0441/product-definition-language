@@ -505,12 +505,25 @@ def render_machines(
         )
         return f"- {labels['event']} '{event}'의 {labels['input']}: {shown}" if language == "ko" else f"- {labels['input']} {event}: {shown}"
 
+    def copied_text(names: Names, value: str, bound: dict[str, str]) -> str:
+        """Returns the wording of a field whose value a change copies, where bound gives the entity of each name that starts a path."""
+        if language != "ko":
+            return value
+        head, *members = value.split(".")
+        entity = bound.get(head, "")
+        parts = [] if head == "this" else [names.chosen.get(head, head)]
+        for member in members:
+            parts.append(names.field(entity, member))
+            entity = names.field_types.get((entity, member), "").removesuffix("?")
+        return "의 ".join(parts)
+
     def update_text(names: Names, machine: Machine, path: str, value: str) -> str:
         attribute = path.removeprefix("this.")
+        copied = copied_text(names, value, {"this": machine.entity}) if "." in value else ""
         if attribute == path:
-            return f"{path} = {names.chosen.get(value, value)}"
+            return f"{path} = {copied or names.chosen.get(value, value)}"
         kind = names.field_types.get((machine.entity, attribute), "").removesuffix("?")
-        return f"{names.field(machine.entity, attribute)} = {names.value(kind, value)}"
+        return f"{names.field(machine.entity, attribute)} = {copied or names.value(kind, value)}"
 
     def changed(path: str) -> str:
         """Returns the machine that a change sets, or an empty string for a field."""
@@ -526,18 +539,26 @@ def render_machines(
             return f"{prefix}{names.show(name)} = {names.value(name, value)}"
         return f"{owner}.{name} = {value}" if owner else f"{name} = {value}"
 
-    def every_text(names: Names, change: Change) -> str:
+    def every_text(names: Names, change: Change, entity: str = "") -> str:
+        """Returns the wording of a change for every instance, where entity is the entity of this in the clause that holds the change."""
         member = change.path.partition(".")[2]
+        bound = {"this": entity, change.variable: change.entity, **dict(change.others)}
         if member in machines:
             shown = f"{names.show(member)} = {names.value(member, change.value)}" if language == "ko" else f"{member} = {change.value}"
         else:
             kind = names.field_types.get((change.entity, member), "").removesuffix("?")
-            shown = f"{names.field(change.entity, member)} = {names.value(kind, change.value)}"
-        if change.condition is None:
+            value = copied_text(names, change.value, bound) if "." in change.value else names.value(kind, change.value)
+            shown = f"{names.field(change.entity, member)} = {value}"
+        if change.condition is None and not change.others and "." not in change.value:
             return f"모든 {names.show(change.entity)}: {shown}" if language == "ko" else f"every {change.entity}: {shown}"
+        instances = [(change.entity, change.variable), *((other, name) for name, other in change.others)]
         if language == "ko":
-            return f"{names.show(change.entity)} {change.variable}마다 {korean_condition(conjuncts(change.condition), names)} {shown}"
-        return f"every {change.entity} {change.variable} where {english_condition(conjuncts(change.condition), names)}: {shown}"
+            each = ", ".join(f"{names.show(kind)} {name}" for kind, name in instances)
+            condition = "" if change.condition is None else f"{korean_condition(conjuncts(change.condition), names)} "
+            return f"{each}마다 {condition}{shown}"
+        each = ", ".join(f"{kind} {name}" for kind, name in instances)
+        condition = "" if change.condition is None else f" where {english_condition(conjuncts(change.condition), names)}"
+        return f"every {each}{condition}: {shown}"
 
     for machine in module.machines:
         if module.imported(machine.line):
@@ -622,7 +643,7 @@ def render_machines(
             )
             effects_note += f" ({labels['update']}: {updates})" if updates else ""
             others = [change_text(event_names, path, value) for path, value in transition.updates if changed(path)]
-            others += [every_text(event_names, change) for change in transition.changes]
+            others += [every_text(event_names, change, machine.entity) for change in transition.changes]
             effects_note += f" ({labels['also_changes']}: {', '.join(others)})" if others else ""
             after_note = f" ({labels['after']}: {transition.after})" if transition.after else ""
             if language == "ko":
@@ -730,7 +751,9 @@ def render_machines(
         event_names = names.choosing(request.parameters, labels["chosen"])
         if isinstance(item, Transition):
             changes = [
-                change_text(event_names, path, value) if changed(path) else f"{path} = {event_names.chosen.get(value, value)}"
+                change_text(event_names, path, value)
+                if changed(path)
+                else f"{path} = {copied_text(event_names, value, {}) if '.' in value else event_names.chosen.get(value, value)}"
                 for path, value in item.updates
             ]
             changes += [every_text(event_names, change) for change in item.changes]

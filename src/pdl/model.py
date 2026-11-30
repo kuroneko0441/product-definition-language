@@ -129,8 +129,11 @@ class Change:
     variable: str
     entity: str
     path: str
+    # A literal value, a parameter of the event, or the path of a field whose value the change copies.
     value: str
     condition: "Formula | None" = None
+    # The further variables that the change binds with their entities, which its condition and its copied value read.
+    others: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass

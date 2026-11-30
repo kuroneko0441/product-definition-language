@@ -88,8 +88,21 @@ class Encoder:
             ]
         )
 
-    def encode(self, formula: Formula, environment: Environment, bound: dict[str, str] | None = None) -> Constraint:
-        bound = bound or {}
+    def encode(
+        self, formula: Formula, environment: Environment, bound: dict[str, str] | None = None, shared: dict[int, Constraint] | None = None
+    ) -> Constraint:
+        """Encodes a formula, and encodes a formula object that the query holds several times only once when the caller gives a table.
+
+        The table belongs to one query over one environment, and the caller keeps every formula alive while it uses the table.
+        A formula under a quantifier reads the value that the quantifier binds, so the table leaves it out.
+        """
+        if shared is None or bound:
+            return self.build(formula, environment, bound or {}, shared)
+        if id(formula) not in shared:
+            shared[id(formula)] = self.build(formula, environment, {}, shared)
+        return shared[id(formula)]
+
+    def build(self, formula: Formula, environment: Environment, bound: dict[str, str], shared: dict[int, Constraint] | None) -> Constraint:
         if isinstance(formula, Atom):
             left = self.side(formula.left, environment, bound)
             right = self.side(formula.right, environment, bound)
@@ -108,18 +121,18 @@ class Encoder:
             values = self.enums[text]
             return z3.Or([environment[text] == values.index(value) for value in formula.values if value in values])
         if isinstance(formula, Not):
-            return z3.Not(self.encode(formula.operand, environment, bound))
+            return z3.Not(self.encode(formula.operand, environment, bound, shared))
         if isinstance(formula, And):
-            return z3.And([self.encode(operand, environment, bound) for operand in formula.operands])
+            return z3.And([self.encode(operand, environment, bound, shared) for operand in formula.operands])
         if isinstance(formula, Or):
-            return z3.Or([self.encode(operand, environment, bound) for operand in formula.operands])
+            return z3.Or([self.encode(operand, environment, bound, shared) for operand in formula.operands])
         if isinstance(formula, Implies):
             return z3.Implies(
-                self.encode(formula.premise, environment, bound), self.encode(formula.conclusion, environment, bound)
+                self.encode(formula.premise, environment, bound, shared), self.encode(formula.conclusion, environment, bound, shared)
             )
         if isinstance(formula, ForAll):
             values = self.enums.get(formula.enum, [])
-            return z3.And([self.encode(formula.body, environment, {**bound, formula.variable: value}) for value in values])
+            return z3.And([self.encode(formula.body, environment, {**bound, formula.variable: value}, shared) for value in values])
         if isinstance(formula, (Exists, Can, Eventually)):
             raise TypeError(f"{type(formula).__name__} has no value in a single state")
         assert_never(formula)
@@ -146,8 +159,9 @@ def find_world(enums: dict[str, list[str]], formulas: list[Formula], names: list
     solver = timed_solver()
     for name, variable in environment.items():
         solver.add(encoder.domain(name, variable))
+    shared: dict[int, Constraint] = {}
     for formula in formulas:
-        solver.add(encoder.encode(formula, environment))
+        solver.add(encoder.encode(formula, environment, None, shared))
     if not decide(solver.check()):
         return None
     return smallest_model(solver, encoder, names, environment)

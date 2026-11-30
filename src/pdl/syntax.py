@@ -644,9 +644,11 @@ class Parser:
         name = self.path()
         self.expect("'")
         self.expect("=")
-        value = self.word()
+        value = self.path()
         if "." in name:
             clause.updates.append((name, value))
+        elif "." in value:
+            raise PdlSyntaxError(line, f"a clause copies the value of {value} into a var field of an instance, not into {name}")
         elif name == machine:
             clause.target = value
         elif self.accept("+"):
@@ -673,6 +675,13 @@ class Parser:
         variable = self.word()
         self.expect("in")
         entity = self.word()
+        others: list[tuple[str, str]] = []
+        while self.accept(","):
+            other = self.word()
+            if other == variable or any(other == bound for bound, _ in others):
+                raise PdlSyntaxError(line, f"the change binds {other} twice")
+            self.expect("in")
+            others.append((other, self.word()))
         self.expect(":")
         nested = (
             "a change for every instance holds a single change, so it cannot hold another change for every instance,"
@@ -693,7 +702,7 @@ class Parser:
             )
         self.expect("'")
         self.expect("=")
-        return Change(variable, entity, path, self.word(), condition)
+        return Change(variable, entity, path, self.path(), condition, others)
 
     def entity(self, module: Module, line: int, name: str) -> None:
         key = self.parenthesized_words() if self.accept("key") else []
@@ -1020,7 +1029,7 @@ class Parser:
     def refuse_rebinding(self, block: Block, clause: Clause) -> None:
         formulas = [*clause.guard, *(change.condition for change in clause.changes if change.condition is not None)]
         bound = {found.variable for formula in formulas for found in quantifiers(formula)}
-        bound |= {change.variable for change in clause.changes}
+        bound |= {name for change in clause.changes for name in (change.variable, *(other for other, _ in change.others))}
         for parameter in block.parameters:
             if parameter.name in bound:
                 message = f"parameter {parameter.name} of {block.title} is bound again by a quantifier of the event"
@@ -1056,6 +1065,8 @@ class Parser:
                 updates.append((path, value))
         if any(parameter.name == target for parameter in block.parameters):
             raise PdlSyntaxError(clause.line, f"a clause sets {machine.name} to a state, not to parameter {target}")
+        if "." in target:
+            raise PdlSyntaxError(clause.line, f"a clause sets {machine.name} to a state, not to the value of {target}")
         for state in machine.states if sources is None else sources:
             transition = Transition(
                 clause.line, state, target or state, block.event, actors, "", clause.assumes, conditions, clause.effects
