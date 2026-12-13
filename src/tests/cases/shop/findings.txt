@@ -1,0 +1,1 @@
+19: NOTE RACE Order1.Flow: Cancel and Order1.Flow: Pay can be requested together at the start, and the order changes the outcome: Order1.Flow: Cancel then Order1.Flow: Pay refuses the second; Order1.Flow: Pay then Order1.Flow: Cancel refuses the second

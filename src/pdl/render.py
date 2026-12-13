@@ -128,7 +128,6 @@ LABELS = {
         "condition": "조건",
         "requires": "필요 항목",
         "why": "근거",
-        "source": "출처",
         "permit": "허용",
         "forbid": "금지",
         "conditional": "조건부",
@@ -138,6 +137,7 @@ LABELS = {
         "from": "출발",
         "to": "도착",
         "source": "출처",
+        "races": "동시 요청",
         "provisional": "임시 값",
         "terminal": "끝",
         "initial": "처음",
@@ -220,7 +220,6 @@ LABELS = {
         "condition": "Condition",
         "requires": "Requires",
         "why": "Rationale",
-        "source": "Source",
         "permit": "Permit",
         "forbid": "Forbid",
         "conditional": "Conditional",
@@ -230,6 +229,7 @@ LABELS = {
         "from": "From",
         "to": "To",
         "source": "Source",
+        "races": "Concurrent requests",
         "provisional": "Provisional value",
         "terminal": "Terminal states",
         "initial": "Initial state",
@@ -934,6 +934,9 @@ def render(module: Module, findings: list[Finding], language: str = "ko", draft:
         for invariant in module.invariants:
             lines.append(f"- {invariant.why or invariant.name}{assumption_text(invariant.assumes, module, labels)}")
         lines.append("")
+    races = [narrate(finding.witness, names, language) for finding in findings if finding.kind == "RACE" and finding.witness]
+    if races:
+        lines += [f"## {labels['races']}", ""] + [f"- {race}" for race in races] + [""]
     machines = {machine.name: machine for machine in module.machines}
     fair = [
         f"{names.show(machine)}: {machines[machine].event_labels.get(event) or event if language == 'ko' else event}"

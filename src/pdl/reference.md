@@ -536,9 +536,10 @@ The non-blocking kinds are notes:
 - `LABEL_DIFFERS`: two modules label one name differently.
 - `REDECLARED`: two files declare one unknown, so the modules ask the question twice instead of sharing it through `import`.
 - `DEPRECATED`: a module holds a screen, which a later release refuses.
+- `RACE`: two events that clauses with different actors cause are both accepted in one reachable state, and the two orders of processing them end in different states or one order refuses the second event. Each pair of events is reported once at the first state where it races, and the generated document lists every race under concurrent requests with both orders. A pair with an event that the module imports is left out, and so is a module whose states pass the enumeration limit.
 - `UNTRIGGERED`: a permission causes an event of a machine or an event without a machine that no screen triggers. `pdl consistency` reports it once the plan has a design file, and it leaves out an event that only actors cause, because an actor can be a background job without a screen.
 
-Each kind except `UNREFERENCED`, `LABEL_DIFFERS`, `REDECLARED`, `DEPRECATED`, and `UNTRIGGERED` bounds the level that a module reaches. A module reaches a level when no finding bounds that level or a lower one. The levels, from the lowest, are:
+Each kind except `UNREFERENCED`, `LABEL_DIFFERS`, `REDECLARED`, `DEPRECATED`, `UNTRIGGERED`, and `RACE` bounds the level that a module reaches. A module reaches a level when no finding bounds that level or a lower one. The levels, from the lowest, are:
 
 - `poc`: the defined parts do not contradict each other. `SYNTAX`, `UNDEFINED`, `DUPLICATE`, `CONTRADICTION`, `UNIT_MISMATCH`, `INCONSISTENT`, and `MISSING` bound it.
 - `logical`: every case is covered and checked. `UNCOVERED`, `UNHANDLED`, `OWNERLESS`, `INAPPLICABLE`, `UNREACHABLE`, `TRAP`, `OVERFLOW`, `INVARIANT_VIOLATED`, `ASSERTION_FAILED`, `SCENARIO_FAILED`, and `TOO_LARGE` bound it.

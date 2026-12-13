@@ -9,6 +9,7 @@ from unittest import mock
 import z3
 
 from pdl.checks import (
+    Finding,
     Index,
     Step,
     Witness,
@@ -170,6 +171,11 @@ LoanRecord key (id) {
 }
 permit Librarian Lend LoanRecord: LoanState = Active
 """
+
+
+def unraced(findings: list[Finding]) -> list[Finding]:
+    """Leaves out the race notes, which a test of another check does not concern."""
+    return [finding for finding in findings if finding.kind != "RACE"]
 
 
 def blocking_kinds(text: str) -> Counter:
@@ -1473,7 +1479,7 @@ class ChangeTest(unittest.TestCase):
                 "Audit = Open & this.PoseLabeling = Reviewed => Audit' = Passed",
                 "Audit = Open => Audit' = Passed & all p in Photo: p.PoseLabeling = Reviewed => p.Audit' = Passed",
             )
-            self.assertEqual(check(parse_module(audit, root / "main.pdl")), [])
+            self.assertEqual(unraced(check(parse_module(audit, root / "main.pdl"))), [])
             for changed in ("Audit' = Passed & PoseLabeling' = Pending", "Audit' = Passed & this.PoseLabeling' = Pending"):
                 with self.subTest(changed=changed):
                     refused = audit.replace("Audit' = Passed & all p in Photo: p.PoseLabeling = Reviewed => p.Audit' = Passed", changed)
@@ -2615,7 +2621,7 @@ UNLIMITED = "happens as time passes but gives no time limit, so tag the clause a
 
 class TimeActorTest(unittest.TestCase):
     def findings(self, text: str) -> list[tuple[str, str]]:
-        return [(f.kind, f.message) for f in check(parse_module(text))]
+        return [(f.kind, f.message) for f in unraced(check(parse_module(text)))]
 
     def test_time_causes_a_transition_without_a_declaration(self):
         self.assertEqual(self.findings(RECOGNITION), [])
@@ -2626,7 +2632,7 @@ class TimeActorTest(unittest.TestCase):
 
     def test_a_transition_of_time_needs_a_time_limit(self):
         unlimited = RECOGNITION.replace('    Recognition.Expire.expire after "요청 후 10분"\n', "")
-        findings = check(parse_module(unlimited))
+        findings = unraced(check(parse_module(unlimited)))
         self.assertEqual(
             [(f.kind, f.line, f.level, f.blocking, f.message) for f in findings],
             [("MISSING", 10, "poc", True, f"Requested -> Failed on Expire {UNLIMITED}")],
@@ -2751,7 +2757,7 @@ class ReferenceTest(unittest.TestCase):
                 [(Path(f["path"]).name, f["line"], f["kind"], f["key"]) for f in reported],
                 [("bad.pdl", 2, "SYNTAX", "SYNTAX:"), ("m.pdl", 3, "UNCOVERED", "UNCOVERED:X/Do/R")],
             )
-            self.assertEqual(reported[1]["witness"], {"assignment": {}, "path": [], "steps": []})
+            self.assertEqual(reported[1]["witness"], {"assignment": {}, "path": [], "steps": [], "orders": []})
             self.assertIsNone(reported[1]["narrative"])
             self.assertEqual(reported[1]["subject"], ["X", "Do", "R"])
             self.assertFalse((root / "build").exists())
@@ -3445,7 +3451,7 @@ EXPIRE = "event Expire @time {\n    Gate = Open => Gate' = Closed as expire\n   
 
 class RequestTest(unittest.TestCase):
     def findings(self, text: str) -> list[tuple[str, str]]:
-        return [(f.kind, f.message) for f in check(parse_module(text))]
+        return [(f.kind, f.message) for f in unraced(check(parse_module(text)))]
 
     def error(self, text: str) -> str:
         with self.assertRaises(PdlSyntaxError) as raised:
@@ -3541,7 +3547,7 @@ class RequestTest(unittest.TestCase):
         self.assertEqual([t.variant for t in request.transitions], [0, 1, 2, 3])
         self.assertEqual([t.updates for t in request.transitions][0], [("Task1.Flow", "Waiting"), ("Task2.Flow", "Waiting")])
         unguarded = POSES.replace(POSES_GUARD, "    => all")
-        findings = check(parse_module(unguarded))
+        findings = unraced(check(parse_module(unguarded)))
         self.assertEqual([f.kind for f in findings], ["INVARIANT_VIOLATED"])
         self.assertEqual(findings[0].witness.path if findings[0].witness else [], ["Task1.Flow: Start", "ReopenFiltered"])
         self.assertIn("fails after: Task1.Flow: Start -> ReopenFiltered (", findings[0].message)
@@ -3730,19 +3736,22 @@ class RequestTest(unittest.TestCase):
         ):
             self.assertIn(part, printed)
         self.assertEqual(to_text(parse_module(printed)), printed)
-        self.assertEqual(check(parse_module(printed)), [])
+        self.assertEqual(unraced(check(parse_module(printed))), [])
         for text in (GATE, GATE + EXPIRE + 'text { Expire.expire after "열린 지 10분" }\n', GATE.replace("event Knock @Keeper {", "event Knock {").replace("else accept", "else accept @Keeper")):
             with self.subTest(text=text[-60:]):
                 printed = to_text(parse_module(text))
                 self.assertEqual(to_text(parse_module(printed)), printed)
-                self.assertEqual(check(parse_module(printed)), check(parse_module(text)))
+                written, read = check(parse_module(printed)), check(parse_module(text))
+                self.assertEqual(unraced(written), unraced(read))
+                # Formatting moves the clauses that a race note points at, so the notes agree on their subjects.
+                self.assertEqual([f.subject for f in written if f.kind == "RACE"], [f.subject for f in read if f.kind == "RACE"])
 
     def test_the_example_of_the_reference_builds_clean(self):
         from pdl.reference import reference
 
         example = reference().split("## Events without a machine", 1)[1].split("```")[1]
         context, invariant = POSES.split("event BorderSnap")[0], POSES.rpartition("}\n")[2]
-        self.assertEqual(check(parse_module(context + example + invariant)), [])
+        self.assertEqual(unraced(check(parse_module(context + example + invariant))), [])
 
     def test_fair_names_an_event_of_a_machine(self):
         self.assertIn("fair names an event written as Machine.Event, not OpenGate", self.error(GATE + "fair OpenGate\n"))
@@ -3798,7 +3807,7 @@ class ImportedRequestTest(unittest.TestCase):
         return parse_module(text, self.root / "main.pdl")
 
     def findings(self, text: str, base: str) -> list[tuple[str, str]]:
-        return [(f.kind, f.message) for f in check(self.parse(text, base))]
+        return [(f.kind, f.message) for f in unraced(check(self.parse(text, base)))]
 
     def test_an_imported_event_without_a_machine_opens_the_imported_machine(self):
         self.assertEqual(self.findings(ALARM, GATE_BASE), [])
@@ -4551,6 +4560,61 @@ class SharedEncodingTest(unittest.TestCase):
         encoded = encoder.encode(ForAll("v", "Flag", body), environment, None, shared)
         self.assertNotIn(id(body), shared)
         self.assertTrue(z3.eq(encoded, z3.And(environment["A"] == 0, environment["A"] == 1)))
+
+
+RACING = """module m
+actor Staff
+actor Customer
+Booking : {Requested, Confirmed, Cancelled} init Requested final {Cancelled}
+Lamp : {Off, On} init Off cyclic
+Booking.Confirm @Staff {
+    Booking = Requested => Booking' = Confirmed
+    else reject
+}
+Booking.Cancel @Customer {
+    Booking = Requested | Booking = Confirmed => Booking' = Cancelled
+    else reject
+}
+Lamp.Toggle @Customer {
+    Lamp = Off => Lamp' = On
+    Lamp = On => Lamp' = Off
+}
+text {
+    Staff "직원"
+    Customer "고객"
+    Booking "예약"
+    Booking.Requested "요청됨"
+    Booking.Cancelled "취소됨"
+    Booking.Confirm "예약 확정"
+    Booking.Cancel "예약 취소"
+}
+"""
+
+
+class RaceTest(unittest.TestCase):
+    def test_two_actors_whose_order_changes_the_outcome_race(self):
+        findings = check(parse_module(RACING))
+        self.assertEqual(
+            [(f.kind, f.blocking, f.level, f.subject) for f in findings], [("RACE", False, "", ("Booking", "Cancel", "Booking", "Confirm"))]
+        )
+        witness = findings[0].witness
+        assert witness is not None
+        self.assertEqual([order.outcome for order in witness.orders], [None, {"Booking": "Cancelled"}])
+        self.assertEqual(
+            narrate(witness, Names(parse_module(RACING), "ko"), "ko"),
+            "시작 상태에서 고객의 '예약 취소'와 직원의 '예약 확정'을 함께 요청하면 처리 순서에 따라 결과가 상이하다."
+            " 고객의 '예약 취소' 다음 직원의 '예약 확정' 순서이면 직원의 '예약 확정'은 처리되지 않는다."
+            " 직원의 '예약 확정' 다음 고객의 '예약 취소' 순서이면 예약이 '취소됨'인 상태가 된다.",
+        )
+
+    def test_events_of_one_actor_do_not_race(self):
+        same = RACING.replace("Booking.Confirm @Staff", "Booking.Confirm @Customer")
+        self.assertEqual(check(parse_module(same)), [])
+
+    def test_the_document_lists_each_race(self):
+        module = parse_module(RACING)
+        document = render(module, check(module), "ko")
+        self.assertIn("## 동시 요청\n\n- 시작 상태에서 고객의 '예약 취소'와", document)
 
 
 NEVER_GLARE = "prop never_glare: always all p in OcrReportPhoto: p.cause != Glare\n"

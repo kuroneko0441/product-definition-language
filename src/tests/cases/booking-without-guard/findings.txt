@@ -1,1 +1,4 @@
 31: HOLE INVARIANT_VIOLATED invariant confirmed_is_paid over machine states fails after: Booking: Confirm (Booking=Confirmed, Payment=Unpaid)
+15: NOTE RACE Booking: Cancel and Booking: Confirm can be requested together at the start, and the order changes the outcome: Booking: Cancel then Booking: Confirm refuses the second; Booking: Confirm then Booking: Cancel ends with Booking=Cancelled
+11: NOTE RACE Booking: Confirm and Payment: Pay can be requested together at the start, and the order changes the outcome: Booking: Confirm then Payment: Pay refuses the second; Payment: Pay then Booking: Confirm ends with Booking=Confirmed, Payment=Paid
+15: NOTE RACE Booking: Cancel and Payment: Pay can be requested together at the start, and the order changes the outcome: Booking: Cancel then Payment: Pay refuses the second; Payment: Pay then Booking: Cancel ends with Booking=Cancelled, Payment=Paid

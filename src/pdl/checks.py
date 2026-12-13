@@ -68,7 +68,7 @@ KIND_LEVELS = {
     **dict.fromkeys(("UNKNOWN_STRUCTURE", "UNKNOWN_VALUE", "MISSING_SOURCE"), "usable"),
     "UNVERIFIED": "confirmed",
 }
-NOTE_KINDS = ("UNREFERENCED", "LABEL_DIFFERS", "REDECLARED", "DEPRECATED", "UNTRIGGERED")
+NOTE_KINDS = ("UNREFERENCED", "LABEL_DIFFERS", "REDECLARED", "DEPRECATED", "UNTRIGGERED", "RACE")
 
 
 def kind_level(kind: str) -> str:
@@ -104,11 +104,20 @@ class Step:
 
 
 @dataclass
+class Order:
+    """One order of two events that a race lets happen together, with the values it ends with or None when it refuses the second."""
+
+    steps: list[Step]
+    outcome: dict[str, str] | None
+
+
+@dataclass
 class Witness:
     assignment: dict[str, str]
     path: list[str]
     # The events of the path with their actors and parameter values, empty when only the labels of the path are known.
     steps: list[Step] = field(default_factory=list)
+    orders: list[Order] = field(default_factory=list)
 
 
 @dataclass
@@ -603,6 +612,7 @@ def check(module: Module, require: str = DEFAULT_LEVEL) -> list[Finding]:
         check_joint_scenarios,
         check_laws,
         check_unknowns,
+        check_races,
     ):
         found = step(module, index)
         findings.extend(found if step is check_definitions else [finding for finding in found if finding.line not in assumed])
@@ -1893,6 +1903,83 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
                     )
                 )
     index.system = system
+    return findings
+
+
+def enumerated(module: Module, index: Index) -> System | None:
+    """Returns the configurations that the checks enumerated, or enumerates them when no check needed them."""
+    if index.system is not None or index.symbolic is not None:
+        return index.system
+    fresh = Index(module)
+    check_system(module, fresh, force=True)
+    return fresh.system
+
+
+def event_key(system: System, move: Move) -> tuple[str, str, tuple[tuple[str, str], ...]]:
+    action = system.actions[move.action]
+    return action.machine, action.origin.event, move.chosen
+
+
+def outcomes(system: System, config: tuple, key: tuple) -> set[tuple]:
+    return {move.successor for move in system.moves.get(config, ()) if event_key(system, move) == key}
+
+
+def changed(system: System, before: tuple, after: tuple) -> dict[str, str]:
+    return {name: value for name, old, value in zip(system.names, before, after) if old != value}
+
+
+def race_finding(system: System, config: tuple, first: Move, second: Move) -> Finding | None:
+    """Reports two events of different actors that a configuration accepts when their two orders end differently."""
+    one, other = system.actions[first.action], system.actions[second.action]
+    if not one.origin.actors or not other.origin.actors or set(one.origin.actors) == set(other.origin.actors):
+        return None
+    after_one = outcomes(system, first.successor, event_key(system, second))
+    after_other = outcomes(system, second.successor, event_key(system, first))
+    # An event that reads a value which changes freely has several outcomes, so two orders agree when they share one.
+    if after_one & after_other:
+        return None
+    orders = []
+    texts = []
+    for move, then, ends in ((first, second, after_one), (second, first, after_other)):
+        end = min(ends) if ends else None
+        outcome = None if end is None else changed(system, config, end)
+        orders.append(Order([system.step(move), system.step(then)], outcome))
+        result = f"ends with {describe(outcome)}" if outcome is not None else "refuses the second"
+        texts.append(f"{system.actions[move.action].label} then {system.actions[then.action].label} {result}")
+    where = "at the start" if system.seen[config] is None else f"after: {system.path(config)}"
+    witness = Witness(system.assignment(config), system.labels(config), system.route(config), orders)
+    return Finding(
+        "RACE",
+        f"{one.label} and {other.label} can be requested together {where}, and the order changes the outcome: {'; '.join(texts)}",
+        one.origin.line,
+        subject=(one.machine.split(".")[-1], one.origin.event, other.machine.split(".")[-1], other.origin.event),
+        witness=witness,
+    )
+
+
+def check_races(module: Module, index: Index) -> list[Finding]:
+    system = enumerated(module, index)
+    if system is None:
+        return []
+    findings = []
+    reported: set[frozenset] = set()
+    for config in system.seen:
+        moves = system.moves.get(config, [])
+        for position, first in enumerate(moves):
+            for second in moves[position + 1 :]:
+                one, other = system.actions[first.action], system.actions[second.action]
+                # A module reports no finding about an event that it imports, as for the other checks of an imported machine.
+                if module.imported(one.origin.line) or module.imported(other.origin.line):
+                    continue
+                names = ((one.machine.split(".")[-1], one.origin.event), (other.machine.split(".")[-1], other.origin.event))
+                pair = frozenset(names)
+                if len(pair) < 2 or pair in reported:
+                    continue
+                ordered = (first, second) if names[0] <= names[1] else (second, first)
+                finding = race_finding(system, config, *ordered)
+                if finding is not None:
+                    reported.add(pair)
+                    findings.append(finding)
     return findings
 
 

@@ -1,0 +1,2 @@
+15: NOTE RACE Booking: Cancel and Payment: Pay can be requested together at the start, and the order changes the outcome: Booking: Cancel then Payment: Pay refuses the second; Payment: Pay then Booking: Cancel ends with Booking=Cancelled, Payment=Paid
+15: NOTE RACE Booking: Cancel and Booking: Confirm can be requested together after: Payment: Pay, and the order changes the outcome: Booking: Cancel then Booking: Confirm refuses the second; Booking: Confirm then Booking: Cancel ends with Booking=Cancelled

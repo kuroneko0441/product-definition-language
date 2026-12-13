@@ -1,6 +1,6 @@
 """Sentences that retell the events and values of a counterexample in the words of the text block."""
 
-from .checks import Step, Witness
+from .checks import Order, Step, Witness
 from .ground import chosen_variable
 from .model import TIME_ACTOR
 from .prose import Names, attach
@@ -39,7 +39,12 @@ def actor_name(names: Names, actor: str, korean: bool) -> str:
 
 def event_name(names: Names, step: Step) -> str:
     event = names.event_labels.get((base(step.machine), step.event)) or step.event
-    return f"{owner_name(names, step.machine)} {event}" if step.machine else event
+    if not step.machine:
+        return event
+    instance, _, member = split(step.machine)
+    if event.startswith(names.show(member)):
+        return f"{instance} {event}" if instance else event
+    return f"{owner_name(names, step.machine)} {event}"
 
 
 def chosen_text(names: Names, step: Step, korean: bool) -> str:
@@ -71,9 +76,40 @@ def state_text(names: Names, assignment: dict[str, str], korean: bool) -> str:
     return (", " if korean else " and ").join(parts)
 
 
+def order_text(names: Names, order: Order, korean: bool) -> str:
+    first, second = (step_text(names, step, korean) for step in order.steps)
+    if korean:
+        if order.outcome is None:
+            result = f"{attach(second, '은', '는')} 처리되지 않는다"
+        elif order.outcome:
+            result = f"{state_text(names, order.outcome, korean)}인 상태가 된다"
+        else:
+            result = "상태가 변하지 않는다"
+        return f"{first} 다음 {second} 순서이면 {result}."
+    if order.outcome is None:
+        return f"{first} then {second} refuses {second}."
+    if order.outcome:
+        return f"{first} then {second} ends with {state_text(names, order.outcome, korean)}."
+    return f"{first} then {second} changes nothing."
+
+
+def race_text(names: Names, witness: Witness, korean: bool) -> str:
+    steps = [step_text(names, step, korean) for step in witness.steps] or witness.path
+    first, second = (step_text(names, step, korean) for step in witness.orders[0].steps)
+    orders = " ".join(order_text(names, order, korean) for order in witness.orders)
+    if korean:
+        where = f"{' → '.join(steps)} 순서로 진행한 뒤" if steps else "시작 상태에서"
+        together = f"{attach(first, '과', '와')} {attach(second, '을', '를')} 함께 요청하면 처리 순서에 따라 결과가 상이하다."
+        return f"{where} {together} {orders}"
+    where = f"After {', then '.join(steps)}," if steps else "At the start,"
+    return f"{where} {first} and {second} requested together end differently by order. {orders}"
+
+
 def narrate(witness: Witness, names: Names, language: str) -> str:
     """Retells a counterexample, or returns an empty text for one without events and values."""
     korean = language == "ko"
+    if witness.orders:
+        return race_text(names, witness, korean)
     steps = [step_text(names, step, korean) for step in witness.steps] or witness.path
     state = state_text(names, witness.assignment, korean)
     if korean:
