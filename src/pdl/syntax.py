@@ -16,6 +16,7 @@ from .model import (
     Can,
     Change,
     Constant,
+    Count,
     Declaration,
     Derivation,
     Design,
@@ -63,6 +64,8 @@ TOKEN_PATTERN = re.compile(
 SYMBOL_ALIASES = {"→": "->", "≤": "<=", "≥": ">=", "⇒": "=>", "≠": "!=", "∧": "&", "∨": "|", "¬": "!"}
 WORD_ALIASES = {"∀": "all", "∃": "some", "∈": "in"}
 COMPARISON_OPERATORS = ("=", "!=", "<", "<=", ">", ">=")
+FLIPPED = {"=": "=", "!=": "!=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
+COUNT = "count"
 LAW_OPERATORS = ("=", "<", ">", "<=", ">=")
 TEXT_ATTRIBUTES = ("why", "stored", "after", "mixed")
 DESIGN_TEXT_ATTRIBUTES = (*TEXT_ATTRIBUTES, "note")
@@ -356,27 +359,55 @@ class Parser:
                 variable = self.word()
                 self.expect("in")
                 domain = self.word()
-                line = self.expect(":").line
-                outer = self.arguments
-                if any(value.split(".")[0] == variable for name, value in outer.items() if name != variable):
-                    raise PdlSyntaxError(line, f"{variable} is bound in a definition that is also given {variable}")
-                self.arguments = {name: value for name, value in outer.items() if name != variable}
-                body = self.implication()
-                self.arguments = outer
-                return quantifier(variable, domain, body)
+                return quantifier(variable, domain, self.bound_body(variable))
         if self.accept("("):
             formula = self.implication()
             self.expect(")")
             return formula
         if token is not None and self.shorthands.get(token.value, ("", 0))[0] == "pred" and self.at("(", 1):
             return self.apply(self.word(), "pred", self.implication)
+        if self.at_count():
+            counted = self.count()
+            operator = self.comparison()
+            if self.at_count():
+                raise PdlSyntaxError(self.advance().line, "count compares with a number, a constant, or a counter, not with another count")
+            return Count(*counted, operator, self.path())
         left = self.path()
         if self.accept("in"):
             return InSet(left, self.braced_words())
+        operator = self.comparison()
+        if self.at_count():
+            return Count(*self.count(), FLIPPED[operator], left)
+        return Atom(left, operator, self.path())
+
+    def at_count(self) -> bool:
+        return self.at(COUNT) and self.at("(", 1)
+
+    def comparison(self) -> str:
         token = self.advance()
         if token.kind == "string" or token.value not in COMPARISON_OPERATORS:
             raise PdlSyntaxError(token.line, f"expected a comparison or in but found {token.value!r}")
-        return Atom(left, token.value, self.path())
+        return token.value
+
+    def count(self) -> tuple[str, str, Formula]:
+        self.expect(COUNT)
+        self.expect("(")
+        variable = self.word()
+        self.expect("in")
+        domain = self.word()
+        body = self.bound_body(variable)
+        self.expect(")")
+        return variable, domain, body
+
+    def bound_body(self, variable: str) -> Formula:
+        line = self.expect(":").line
+        outer = self.arguments
+        if any(value.split(".")[0] == variable for name, value in outer.items() if name != variable):
+            raise PdlSyntaxError(line, f"{variable} is bound in a definition that is also given {variable}")
+        self.arguments = {name: value for name, value in outer.items() if name != variable}
+        body = self.implication()
+        self.arguments = outer
+        return body
 
     def design(self) -> Design:
         self.expect("design")
@@ -959,6 +990,8 @@ class Parser:
         for _, name, line in module.definitions:
             if name == TIME_ACTOR:
                 raise PdlSyntaxError(line, f"{name} is the reserved actor for the passing of time, so nothing else takes the name")
+            if name == COUNT:
+                raise PdlSyntaxError(line, f"{name} counts the values for which a formula holds, so nothing else takes the name")
         machines = {}
         for machine in module.machines:
             machines.setdefault(machine.name, machine)

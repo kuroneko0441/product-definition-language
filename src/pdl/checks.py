@@ -19,6 +19,7 @@ from .model import (
     Atom,
     Call,
     Can,
+    Count,
     Derivation,
     Design,
     DesignScreen,
@@ -246,7 +247,7 @@ def evaluate(formula: Formula, assignment: dict[str, str], bound: dict[str, str]
         enum = index.enums.get(formula.enum)
         values = enum.values if enum is not None else []
         return all(evaluate(formula.body, assignment, {**bound, formula.variable: v}, index) for v in values)
-    if isinstance(formula, (Exists, Can, Eventually)):
+    if isinstance(formula, (Exists, Count, Can, Eventually)):
         raise TypeError(f"{type(formula).__name__} has no value in a single state")
     assert_never(formula)
 
@@ -264,7 +265,7 @@ def free_enums(formula: Formula, index: Index, bound: frozenset[str] = frozenset
         return free_enums(formula.premise, index, bound) | free_enums(formula.conclusion, index, bound)
     elif isinstance(formula, ForAll):
         return free_enums(formula.body, index, bound | {formula.variable})
-    elif isinstance(formula, (Exists, Can, Eventually)):
+    elif isinstance(formula, (Exists, Count, Can, Eventually)):
         return set()
     else:
         assert_never(formula)
@@ -693,7 +694,7 @@ def check_formula(
     elif isinstance(formula, Implies):
         check_formula(formula.premise, bound, index, line, findings, owner)
         check_formula(formula.conclusion, bound, index, line, findings, owner)
-    elif isinstance(formula, (ForAll, Exists)):
+    elif isinstance(formula, (ForAll, Exists, Count)):
         if formula.enum not in index.enums:
             findings.append(
                 Finding("UNDEFINED", f"enum {formula.enum} of the quantifier is not defined", line, subject=(*owner, formula.enum))
@@ -1881,7 +1882,7 @@ def outer_cans(formula: Formula) -> list[Can | Eventually]:
         return outer_cans(formula.premise) + outer_cans(formula.conclusion)
     if isinstance(formula, ForAll):
         return outer_cans(formula.body)
-    if isinstance(formula, (Atom, InSet, Exists)):
+    if isinstance(formula, (Atom, InSet, Exists, Count)):
         return []
     assert_never(formula)
 
@@ -1991,7 +1992,7 @@ def check_assertions(module: Module, index: Index) -> list[Finding]:
             return Implies(ground(formula.premise, config), ground(formula.conclusion, config))
         if isinstance(formula, ForAll):
             return ForAll(formula.variable, formula.enum, ground(formula.body, config))
-        if isinstance(formula, (Atom, InSet, Exists)):
+        if isinstance(formula, (Atom, InSet, Exists, Count)):
             return formula
         assert_never(formula)
 

@@ -1,5 +1,6 @@
 """Expansion of entity instances, paths, and quantifiers into formulas over finite variables."""
 
+import operator
 from dataclasses import dataclass, replace
 from itertools import product
 from typing import assert_never
@@ -9,6 +10,7 @@ from .model import (
     Atom,
     Can,
     Change,
+    Count,
     EnumDefinition,
     Eventually,
     Exists,
@@ -25,9 +27,13 @@ from .model import (
     Premise,
     Request,
     Transition,
+    is_number,
 )
 
 MAXIMUM_SCOPE = 6
+COMPARISONS = {
+    "=": operator.eq, "!=": operator.ne, "<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge,
+}
 NONE = "none"
 THIS = "this"
 
@@ -146,11 +152,22 @@ def terms(formula: Formula) -> list[str]:
         return terms(formula.premise) + terms(formula.conclusion)
     if isinstance(formula, (ForAll, Exists)):
         return terms(formula.body)
+    if isinstance(formula, Count):
+        return [*terms(formula.body), formula.bound]
     assert_never(formula)
 
 
-def quantifiers(formula: Formula) -> list[ForAll | Exists]:
-    if isinstance(formula, (ForAll, Exists)):
+def at_least(bodies: list[Formula]) -> list[Formula]:
+    """Returns, at each position k from 0 to one past the number of bodies, a formula that holds when at least k of the bodies hold."""
+    # Each pass adds one body in front of the suffix that the previous pass covered, so the formulas share the suffix formulas.
+    following = [truth(True)] + [truth(False)] * (len(bodies) + 1)
+    for body in reversed(bodies):
+        following = [truth(True)] + [Or([And([body, following[k - 1]]), following[k]]) for k in range(1, len(bodies) + 2)]
+    return following
+
+
+def quantifiers(formula: Formula) -> list[ForAll | Exists | Count]:
+    if isinstance(formula, (ForAll, Exists, Count)):
         return [formula, *quantifiers(formula.body)]
     if isinstance(formula, (Not, Can, Eventually)):
         return quantifiers(formula.operand)
@@ -278,7 +295,7 @@ class Expander:
     def relational(self, formula: Formula) -> bool:
         return (
             any("." in term or term == THIS for term in terms(formula))
-            or any(isinstance(found, Exists) or found.enum in self.entities for found in quantifiers(formula))
+            or any(isinstance(found, (Exists, Count)) or found.enum in self.entities for found in quantifiers(formula))
         )
 
     def variable(self, atom: str, name: str, line: int) -> Leaf:
@@ -421,7 +438,7 @@ class Expander:
             return Implies(
                 self.expand(formula.premise, environment, line), self.expand(formula.conclusion, environment, line)
             )
-        if not isinstance(formula, (ForAll, Exists)):
+        if not isinstance(formula, (ForAll, Exists, Count)):
             assert_never(formula)
         if (domain := self.values_of(formula.enum)) is not None:
             values = domain
@@ -433,6 +450,16 @@ class Expander:
             self.expand(formula.body, {**environment, formula.variable: Leaf("const", value, formula.enum)}, line)
             for value in values
         ]
+        if isinstance(formula, Count):
+            least = at_least(bodies)
+            cases = []
+            for number in range(len(bodies) + 1):
+                if is_number(formula.bound):
+                    bounded = truth(COMPARISONS[formula.operator](number, int(formula.bound)))
+                else:
+                    bounded = self.compare(Atom(str(number), formula.operator, formula.bound), environment, line)
+                cases.append(And([least[number], Not(least[number + 1]), bounded]))
+            return Or(cases)
         return And(bodies) if isinstance(formula, ForAll) else Or(bodies)
 
     def formula(self, formula: Formula, environment: dict[str, Leaf], line: int, owner: tuple[str, ...]) -> Formula:

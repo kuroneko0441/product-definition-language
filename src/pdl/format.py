@@ -7,6 +7,7 @@ from .model import (
     And,
     Atom,
     Can,
+    Count,
     Design,
     Eventually,
     Exists,
@@ -44,6 +45,8 @@ def formula_source(formula: Formula, parent: int = 0) -> str:
     if isinstance(formula, (ForAll, Exists)):
         keyword = "all" if isinstance(formula, ForAll) else "some"
         return f"({keyword} {formula.variable} in {formula.enum}: {formula_source(formula.body)})"
+    if isinstance(formula, Count):
+        return f"count({formula.variable} in {formula.enum}: {formula_source(formula.body)}) {formula.operator} {formula.bound}"
     level = PRECEDENCE[type(formula)]
     if isinstance(formula, Implies):
         text = f"{formula_source(formula.premise, level + 1)} => {formula_source(formula.conclusion, level)}"

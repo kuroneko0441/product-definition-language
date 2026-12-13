@@ -4344,6 +4344,76 @@ class ClauseSplitTest(unittest.TestCase):
                 self.assertEqual(found, expected)
 
 
+SLOTS = """
+module slots
+actor Worker, Debugger
+Job key (id) passive { id: Text }
+scope Job 3
+const slots : 1..2
+Analysis of Job : {Queued, Running, Done} init Queued final {Done}
+Analysis.Claim @Worker {
+    Analysis = Queued & count(j in Job: j.Analysis = Running) < slots => Analysis' = Running
+    else ignore
+}
+Analysis.Finish @Worker {
+    Analysis = Running => Analysis' = Done
+    else ignore
+}
+inv within_slots: count(j in Job: j.Analysis = Running) <= slots
+"""
+BYPASS = "Analysis.Rush @Debugger {\n    Analysis = Queued => Analysis' = Running\n    else reject\n}\n"
+
+
+class CountTest(unittest.TestCase):
+    def blocking(self, text: str) -> list[tuple[str, str]]:
+        return [(finding.kind, finding.message) for finding in compile_text(text)[1] if finding.blocking]
+
+    def test_a_guard_on_the_count_keeps_the_limit(self):
+        self.assertEqual(self.blocking(SLOTS), [])
+
+    def test_a_clause_that_skips_the_count_breaks_the_limit(self):
+        found = self.blocking(SLOTS + BYPASS)
+        self.assertEqual([kind for kind, _ in found], ["INVARIANT_VIOLATED"])
+        self.assertIn("Job1.Analysis=Running, Job2.Analysis=Running", found[0][1])
+        self.assertIn("slots=1", found[0][1])
+
+    def test_the_bound_is_a_number_or_a_counter_on_either_side(self):
+        numbered = SLOTS.replace("const slots : 1..2\n", "").replace("< slots", "< 2").replace("<= slots", "<= 2")
+        self.assertEqual(self.blocking(numbered), [])
+        self.assertEqual([kind for kind, _ in self.blocking(numbered.replace("<= 2", "<= 1"))], ["INVARIANT_VIOLATED"])
+        flipped = SLOTS.replace("count(j in Job: j.Analysis = Running) < slots", "slots > count(j in Job: j.Analysis = Running)")
+        self.assertEqual(parse_module(flipped).machines[0].transitions, parse_module(SLOTS).machines[0].transitions)
+        counter = (
+            SLOTS.replace("const slots : 1..2\n", "Pool : {Open} init Open cyclic\nPool.Size : 0..2\n")
+            .replace("< slots", "< Size")
+            .replace("<= slots", "<= Size")
+            + "Pool.Grow @Debugger {\n    Pool = Open & Size < 2 => Size' = Size + 1\n    else ignore\n}\n"
+        )
+        self.assertEqual(self.blocking(counter), [])
+
+    def test_a_count_ranges_over_an_enum_and_reads_this(self):
+        enum = "module m\nactor U\nD : {P, Q} init P final {Q}\nD.Go @U {\nD = P => D' = Q\nelse reject\n}\n"
+        self.assertEqual(self.blocking(enum + "inv one: count(s in D: s = D) = 1\n"), [])
+        others = SLOTS.replace("count(j in Job: j.Analysis = Running) < slots", "count(j in Job: j != this & j.Analysis = Running) < slots")
+        self.assertEqual(self.blocking(others), [])
+
+    def test_a_count_names_a_defined_set_and_compares_with_a_bound(self):
+        self.assertEqual(
+            self.blocking(SLOTS + "inv typo: count(j in Jobs: j.Analysis = Running) <= 3\n"),
+            [("UNDEFINED", "Jobs of the quantifier is not an enum or an entity")],
+        )
+        compared = "inv two: count(j in Job: j.Analysis = Done) <= count(j in Job: j.Analysis = Running)\n"
+        self.assertIn("not with another count", self.blocking(SLOTS + compared)[0][1])
+        self.assertEqual([kind for kind, _ in self.blocking(SLOTS.replace("actor Worker", "term count\nactor Worker"))], ["SYNTAX"])
+
+    def test_a_count_is_written_back_and_rendered(self):
+        module = parse_module(SLOTS)
+        text = to_text(module)
+        self.assertIn("inv within_slots: count(j in Job: j.Analysis = Running) <= slots", text)
+        self.assertEqual(to_text(parse_module(text)), text)
+        self.assertIn("- within_slots: `count(j ∈ Job : j.Analysis = Running) ≤ slots`", render(module, check(module)))
+
+
 class SharedEncodingTest(unittest.TestCase):
     def test_a_formula_that_a_query_holds_twice_is_encoded_once(self):
         encoder = Encoder({"A": ["Off", "On"]})

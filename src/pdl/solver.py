@@ -13,6 +13,7 @@ from .model import (
     Atom,
     Call,
     Can,
+    Count,
     Eventually,
     Exists,
     ForAll,
@@ -133,7 +134,7 @@ class Encoder:
         if isinstance(formula, ForAll):
             values = self.enums.get(formula.enum, [])
             return z3.And([self.encode(formula.body, environment, {**bound, formula.variable: value}, shared) for value in values])
-        if isinstance(formula, (Exists, Can, Eventually)):
+        if isinstance(formula, (Exists, Count, Can, Eventually)):
             raise TypeError(f"{type(formula).__name__} has no value in a single state")
         assert_never(formula)
 

@@ -23,8 +23,23 @@ Every condition is a formula over enum variables, counters, constants, and machi
 | `x in {A, B}` | membership | `∈` |
 | `all v in S: f` | for every value or instance | `∀` |
 | `some v in S: f` | for some value or instance | `∃` |
+| `count(v in S: f) < n` | number of values or instances for which `f` holds | |
 
 The ASCII spelling is the canonical one, and the Unicode symbols are aliases. A quantifier ranges over an enum, a scoped entity, a machine, a counter, or a constant. A number is written in ASCII digits. A quantifier extends as far to the right as it can, so a quantifier inside a larger formula takes parentheses.
+
+A count ranges over the sets that a quantifier ranges over. Its body reads what a quantifier body reads, including `this` and the parameters of an event. A comparison sets a count against a number, a constant, or a counter on either side with `=`, `!=`, `<`, `<=`, `>`, or `>=`. A comparison of two counts is a syntax error, and a definition named `count` is one too. In the following module a worker claims at most `slots` analyses at once. `Rush` lets a debugger start an analysis past the limit, so the checker reports that `within_slots` fails:
+
+```
+Analysis.Claim @Worker {
+    Analysis = Queued & count(j in Job: j.Analysis = Running) < slots => Analysis' = Running
+    else ignore
+}
+Analysis.Rush @Debugger {
+    Analysis = Queued => Analysis' = Running
+    else reject
+}
+inv within_slots: count(j in Job: j.Analysis = Running) <= slots
+```
 
 ## Sets and variables
 

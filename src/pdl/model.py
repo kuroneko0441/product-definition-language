@@ -328,6 +328,15 @@ class Exists:
 
 
 @dataclass
+class Count:
+    variable: str
+    enum: str
+    body: "Formula"
+    operator: str
+    bound: str
+
+
+@dataclass
 class Can:
     operand: "Formula"
 
@@ -337,7 +346,7 @@ class Eventually:
     operand: "Formula"
 
 
-Formula = Union[Atom, InSet, Not, And, Or, Implies, ForAll, Exists, Can, Eventually]
+Formula = Union[Atom, InSet, Not, And, Or, Implies, ForAll, Exists, Count, Can, Eventually]
 
 
 @dataclass

@@ -3,7 +3,7 @@
 from copy import copy
 from typing import assert_never
 
-from .model import And, Atom, Can, Eventually, Exists, ForAll, Formula, Implies, InSet, Module, Not, Or, Parameter, Rule
+from .model import And, Atom, Can, Count, Eventually, Exists, ForAll, Formula, Implies, InSet, Module, Not, Or, Parameter, Rule
 
 HANGUL_FIRST = 0xAC00
 HANGUL_LAST = 0xD7A3
@@ -127,6 +127,9 @@ def formula_text(formula: Formula, parent: int = 0) -> str:
         symbol = "∀" if isinstance(formula, ForAll) else "∃"
         text = f"{symbol} {formula.variable} ∈ {formula.enum} : {formula_text(formula.body)}"
         return f"({text})" if parent else text
+    if isinstance(formula, Count):
+        operator = SYMBOLS.get(formula.operator, formula.operator)
+        return f"count({formula.variable} ∈ {formula.enum} : {formula_text(formula.body)}) {operator} {formula.bound}"
     level = PRECEDENCE[type(formula)]
     if isinstance(formula, Implies):
         text = f"{formula_text(formula.premise, level + 1)} ⇒ {formula_text(formula.conclusion, level)}"
