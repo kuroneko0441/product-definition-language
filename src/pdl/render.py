@@ -128,6 +128,7 @@ LABELS = {
         "condition": "조건",
         "requires": "필요 항목",
         "why": "근거",
+        "source": "출처",
         "permit": "허용",
         "forbid": "금지",
         "conditional": "조건부",
@@ -219,6 +220,7 @@ LABELS = {
         "condition": "Condition",
         "requires": "Requires",
         "why": "Rationale",
+        "source": "Source",
         "permit": "Permit",
         "forbid": "Forbid",
         "conditional": "Conditional",
@@ -259,6 +261,10 @@ MINIMUM_DUPLICATE_LENGTH = 12
 
 def cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ") or "-"
+
+
+def cited(citation: str, labels: dict[str, str]) -> list[str]:
+    return [f"  - {labels['source']}: {citation}"] if citation else []
 
 
 def dedupe_rationales(lines: list[str], labels: dict[str, str]) -> list[str]:
@@ -441,6 +447,7 @@ def render_permissions(
             lines.append(f"- {sentence(rule, names, language)}{assumption_text(rule.assumes, module, labels)}")
             if rule.why:
                 lines.append(f"  - {labels['why']}: {rule.why}")
+            lines += cited(rule.citation, labels)
         lines.append("")
         return lines
     pairs = [
@@ -616,8 +623,12 @@ def render_machines(
                 source = f"{names.show(name)}의 '{event_text(machines[name], event)}'" if language == "ko" else f"{name}.{event}"
             lines.append(f"- {labels['changed_by']}: {source} -> {', '.join(state_text(machine, value) for value in values)}")
         for event in machine.events:
-            if event in machine.event_notes:
-                lines += [f"- {labels['event']}: {event_text(machine, event)}", f"  - {labels['why']}: {machine.event_notes[event]}"]
+            note = machine.event_notes.get(event, "")
+            citation = machine.event_citations.get(event, "")
+            if note or citation:
+                lines.append(f"- {labels['event']}: {event_text(machine, event)}")
+                lines += [f"  - {labels['why']}: {note}"] if note else []
+                lines += cited(citation, labels)
         lines += [
             inputs_text(event_text(machine, event), machine.parameters[event]) for event in machine.events if event in machine.parameters
         ]
@@ -661,6 +672,7 @@ def render_machines(
                 )
             if transition.why:
                 lines.append(f"  - {labels['why']}: {transition.why}")
+            lines += cited(transition.citation, labels)
         otherwise: dict[tuple[str, tuple[str, ...]], list[str]] = {}
         otherwise_assumes: dict[tuple[str, tuple[str, ...]], list[str]] = {}
         for handling in machine.handlings:
@@ -684,20 +696,20 @@ def render_machines(
                 lines.append(f"- '{state}' + '{event}': {labels[handling.kind]}{guard}{note}")
                 if handling.why:
                     lines.append(f"  - {labels['why']}: {handling.why}")
+                lines += cited(handling.citation, labels)
         for (kind, actors), events in otherwise.items():
             note = assumption_text(otherwise_assumes[(kind, actors)], module, labels)
             if actors:
                 note = actor_text(list(actors)) + note
             lines.append(f"- {labels['otherwise']} {labels[kind]}: {', '.join(events)}{note}")
-            lines += [
-                f"  - {labels['why']}: {handling.why}"
+            grouped = [
+                handling
                 for handling in machine.handlings
-                if handling.kind == kind
-                and tuple(handling.actors) == actors
-                and handling.state == "*"
-                and not handling.conditions
-                and handling.why
+                if handling.kind == kind and tuple(handling.actors) == actors and handling.state == "*" and not handling.conditions
             ]
+            lines += [f"  - {labels['why']}: {handling.why}" for handling in grouped if handling.why]
+            for citation in dict.fromkeys(handling.citation for handling in grouped):
+                lines += cited(citation, labels)
         lines.append("")
     def given_text(parameters: list[Parameter], arguments: list[list[str]], position: int) -> str:
         values = arguments[position] if position < len(arguments) else []
@@ -786,12 +798,15 @@ def render_machines(
         lines += [f"### {request.label if language == 'ko' and request.label else request.name}", ""]
         if request.why:
             lines += [request.why, ""]
+        if request.citation:
+            lines += [f"{labels['source']}: {request.citation}", ""]
         if request.parameters:
             lines.append(inputs_text(names.show(request.name), request.parameters))
         for item in sorted([*request.transitions, *request.handlings], key=lambda item: item.line):
             lines.append(request_sentence(request, item))
             if item.why:
                 lines.append(f"  - {labels['why']}: {item.why}")
+            lines += cited(item.citation, labels)
         lines.append("")
     return lines
 

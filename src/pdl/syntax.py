@@ -67,7 +67,7 @@ COMPARISON_OPERATORS = ("=", "!=", "<", "<=", ">", ">=")
 FLIPPED = {"=": "=", "!=": "!=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
 COUNT = "count"
 LAW_OPERATORS = ("=", "<", ">", "<=", ">=")
-TEXT_ATTRIBUTES = ("why", "stored", "after", "mixed")
+TEXT_ATTRIBUTES = ("why", "stored", "after", "mixed", "source")
 DESIGN_TEXT_ATTRIBUTES = (*TEXT_ATTRIBUTES, "note")
 LINK_KINDS = ("shows", "triggers")
 UNKNOWN_POLICIES = ("structure", "value")
@@ -1201,9 +1201,10 @@ class Parser:
             return
         if tuple(key) in self.tags:
             clauses = all(isinstance(item, Transition) for item in self.tags[tuple(key)])
-            self.refuse_unused(entry, {"why", "after"} if clauses else {"why"})
+            self.refuse_unused(entry, {"why", "after", "source"} if clauses else {"why", "source"})
             for item in self.tags[tuple(key)]:
                 item.why = why
+                item.citation = text.get("source", "")
                 if isinstance(item, Transition):
                     item.after = text.get("after", "")
             return
@@ -1223,7 +1224,11 @@ class Parser:
             seen = self.named_texts.get(key[0], 0)
             self.named_texts[key[0]] = seen + 1
             owner = candidates[min(seen, len(candidates) - 1)]
-            unused = [name for name in text if name not in ("label", "why", "mixed")]
+            unused = [name for name in text if name not in ("label", "why", "mixed", "source")]
+            if "source" in text and isinstance(owner, Request):
+                owner.citation = text["source"]
+            elif "source" in text:
+                unused.append("source")
             if label and isinstance(owner, LABELED):
                 owner.label = label
             elif label:
@@ -1257,17 +1262,20 @@ class Parser:
             if "stored" in text:
                 owner.state_stored[member] = text["stored"]
         elif isinstance(owner, Machine) and member in owner.events:
-            self.refuse_unused(entry, {"label", "why"})
+            self.refuse_unused(entry, {"label", "why", "source"})
             owner.event_labels[member] = label
             if why:
                 owner.event_notes[member] = why
+            if "source" in text:
+                owner.event_citations[member] = text["source"]
         elif isinstance(owner, Machine) and member in owner.counters:
             self.refuse_unused(entry, {"label"})
             owner.counter_labels[member] = label
         elif isinstance(owner, Machine) and member == "else" and owner.name in self.defaults:
-            self.refuse_unused(entry, {"why"})
+            self.refuse_unused(entry, {"why", "source"})
             for handling in self.default_handlings.get(owner.name, []):
                 handling.why = why
+                handling.citation = text.get("source", "")
         else:
             raise PdlSyntaxError(entry.line, f"text names {'.'.join(key)}, which is not defined")
 

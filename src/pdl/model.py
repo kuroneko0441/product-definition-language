@@ -120,6 +120,8 @@ class Rule:
     requires: str = ""
     why: str = ""
     assumes: list[str] = field(default_factory=list)
+    # Where the rule comes from, such as a meeting record, which the text block gives as source.
+    citation: str = ""
 
 
 @dataclass
@@ -164,6 +166,7 @@ class Transition:
     stays: bool = False
     # Expansion splits a clause with undecided conditional changes into copies that share its line and differ in this number.
     variant: int = 0
+    citation: str = ""
 
     @property
     def actor(self) -> str:
@@ -182,6 +185,7 @@ class Handling:
     actors: list[str] = field(default_factory=list)
     # Expansion copies a guarded clause that reads a parameter once for each value, and the copies differ in this number.
     variant: int = 0
+    citation: str = ""
 
 
 @dataclass
@@ -195,6 +199,7 @@ class Request:
     label: str = ""
     why: str = ""
     parameters: list[Parameter] = field(default_factory=list)
+    citation: str = ""
 
 
 @dataclass
@@ -220,6 +225,7 @@ class Machine:
     event_notes: dict[str, str] = field(default_factory=dict)
     state_stored: dict[str, str] = field(default_factory=dict)
     parameters: dict[str, list[Parameter]] = field(default_factory=dict)
+    event_citations: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass

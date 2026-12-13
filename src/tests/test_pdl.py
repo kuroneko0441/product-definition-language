@@ -2060,6 +2060,61 @@ text {
 """ % DOOR_ELSE
 
 
+CITED = """module m
+actor Clerk
+external Gateway
+Door : {Closed, Opened} init Closed cyclic else ignore
+Door.Push @Clerk {
+    Door = Closed => Door' = Opened as open
+}
+Door.Shut @Gateway {
+    Door = Opened => Door' = Closed
+}
+event Ping @Clerk {
+    Door = Opened => accept as seen
+    else reject
+}
+text {
+    Door.Push "밀기" source "운영 회의록 3행"
+    Door.Push.open source "출입 정책 2절"
+    Door.else source "출입 정책 4절"
+    Ping "확인" source "요구사항 7행"
+    Ping.seen source "요구사항 8행"
+}
+"""
+
+
+class CitationTest(unittest.TestCase):
+    def test_events_clauses_and_else_clauses_take_a_source(self):
+        module = parse_module(CITED)
+        door = module.machines[0]
+        self.assertEqual(door.event_citations, {"Push": "운영 회의록 3행"})
+        self.assertEqual([transition.citation for transition in door.transitions], ["출입 정책 2절", ""])
+        self.assertEqual({handling.citation for handling in door.handlings}, {"출입 정책 4절"})
+        request = module.requests[0]
+        self.assertEqual(request.citation, "요구사항 7행")
+        self.assertEqual([transition.citation for transition in request.transitions], ["요구사항 8행"])
+
+    def test_the_document_lists_each_source_once_under_its_item(self):
+        document = render(parse_module(CITED), [], "ko")
+        self.assertIn("- 사건: 밀기\n  - 출처: 운영 회의록 3행\n", document)
+        self.assertIn("(주체: Clerk)\n  - 출처: 출입 정책 2절\n", document)
+        self.assertEqual(document.count("출처: 출입 정책 4절"), 1)
+        self.assertIn("### 확인\n\n출처: 요구사항 7행\n", document)
+        self.assertIn("Source: 요구사항 8행", render(parse_module(CITED), [], "en"))
+
+    def test_a_source_survives_formatting(self):
+        printed = to_text(parse_module(CITED))
+        self.assertIn('Door.Push.c1 source "출입 정책 2절"', printed)
+        self.assertEqual(to_text(parse_module(printed)), printed)
+
+    def test_a_name_that_cannot_hold_a_source_refuses_it(self):
+        for entry in ('Door.Closed source "x"', 'Clerk source "x"', 'Door source "x"'):
+            with self.assertRaises(PdlSyntaxError, msg=entry) as raised:
+                parse_module(CITED.replace("text {\n", "text {\n    %s\n" % entry))
+            self.assertIn("which it does not take", str(raised.exception), entry)
+
+
 class TextAttributeTest(unittest.TestCase):
     def test_events_states_declarations_and_the_machine_else_take_their_text(self):
         module = parse_module(DOOR)

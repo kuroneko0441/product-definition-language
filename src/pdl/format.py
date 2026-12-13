@@ -141,12 +141,12 @@ class Writer:
                 guard = self.guard(machine, self.source(item), item.conditions)
                 clause = f"{guard} => {self.outcome(machine.name if machine else '', item)}".lstrip()
                 name = f"c{number}"
-                if item.why or getattr(item, "after", ""):
+                if item.why or getattr(item, "after", "") or item.citation:
                     tag = f" as {name}"
             if item in accepting and item.actors != shared:
                 clause += f" @{', '.join(item.actors)}"
             lines.append(f"    {clause}{assuming(item.assumes)}{tag}")
-            self.text(f"{key}.{name}", why=item.why, after=getattr(item, "after", ""))
+            self.text(f"{key}.{name}", why=item.why, after=getattr(item, "after", ""), source=item.citation)
         return [*lines, "}"]
 
     def source(self, item: Transition | Handling) -> str:
@@ -181,7 +181,12 @@ class Writer:
         events = list(machine.events)
         events += [item.event for item in (*machine.transitions, *machine.handlings) if item.event not in events]
         for event in dict.fromkeys(events):
-            self.text(f"{machine.name}.{event}", machine.event_labels.get(event, ""), why=machine.event_notes.get(event, ""))
+            self.text(
+                f"{machine.name}.{event}",
+                machine.event_labels.get(event, ""),
+                why=machine.event_notes.get(event, ""),
+                source=machine.event_citations.get(event, ""),
+            )
             transitions = [item for item in machine.transitions if item.event == event]
             handlings = [item for item in machine.handlings if item.event == event]
             lines += self.block(machine, f"{machine.name}.{event}", transitions, handlings, machine.parameters.get(event, []))
@@ -233,11 +238,11 @@ class Writer:
             if len(rule.conditions) == 1:
                 condition = f": {formula_source(rule.conditions[0])}"
             requires = f" requires {rule.requires}" if rule.requires else ""
-            tag = f" as rule{number}" if rule.why else ""
+            tag = f" as rule{number}" if rule.why or rule.citation else ""
             lines.append(
                 f"{rule.effect} {rule.actor} {rule.action} {rule.resource}{condition}{requires}{assuming(rule.assumes)}{tag}"
             )
-            self.text(f"rule{number}", why=rule.why)
+            self.text(f"rule{number}", why=rule.why, source=rule.citation)
         self.section(lines)
         lines = []
         for keyword, items in (("assume", module.premises), ("inv", module.invariants)):
@@ -271,7 +276,7 @@ class Writer:
             self.machine(machine)
         lines = []
         for request in module.requests:
-            self.text(request.name, request.label, why=request.why)
+            self.text(request.name, request.label, why=request.why, source=request.citation)
             lines += self.block(None, request.name, request.transitions, request.handlings, request.parameters)
         self.section(lines)
         lines = [f"fair {machine}.{event}{assuming(assumes)}" for _, machine, event, assumes in module.fair]

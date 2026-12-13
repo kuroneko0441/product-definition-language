@@ -434,8 +434,8 @@ text {
     Booking "예약" why "고객이 요청한 예약 한 건이다."
     Booking.Requested "요청됨" stored "REQUESTED"
     Booking.Confirm "확정" why "직원이 결제를 확인하고 확정한다."
-    Account.Fail.lock why "한도에 닿으면 잠근다." after "즉시"
-    closed why "종료된 주문은 승인하지 않는다."
+    Account.Fail.lock why "한도에 닿으면 잠근다." after "즉시" source "보안 정책 3절"
+    closed why "종료된 주문은 승인하지 않는다." source "운영 회의록 12행"
     Status.Active "활성" stored "ACTIVE"
     Order.placed_on "주문일" why "주문을 넣은 날이다."
     Standing "이용자 상태" mixed "혼합"
@@ -448,8 +448,9 @@ The entries mean:
 - `<Enum>.<Value>` and `<Machine>.<State>` label a value or a state, and `stored` gives the text that a database holds for it. Two values of an enum cannot share a stored text. Two states of a machine can share one when another column tells them apart, and the `why` of the states says which column does.
 - `<Entity>.<field>`, `<Machine>.<Event>`, and `<Machine>.<Counter>` label a member. A field and an event also take `why`, and the rationale of an event covers every clause of it.
 - `<Machine>.<Event>.<tag>` and the tag of a rule attach a rationale to a clause or a rule, and `after` records a time limit of a clause as text.
-- `<Machine>.<Event>.else` names the `else` clause of an event, and `<Machine>.else` names the `else` clause of the machine declaration. `<Machine>.else` takes only `why`, which becomes the rationale of that clause in every event that receives it.
+- `<Machine>.<Event>.else` names the `else` clause of an event, and `<Machine>.else` names the `else` clause of the machine declaration. `<Machine>.else` takes only `why` and `source`, which become the rationale and the source of that clause in every event that receives it.
 - `<Event>` labels an event without a machine and takes `why`, `<Event>.<tag>` attaches a rationale and an `after` to a clause of it, and `<Event>.else` names its `else` clause.
+- `source` names where a rule, a clause, an `else` clause, an event of a machine, or an event without a machine comes from, such as a meeting record, and the generated document shows it under the item. A missing source is no finding.
 - `mixed` labels the extra value of a derivation.
 
 An entry can name a definition that the module imports. An entry that names nothing in the module is a syntax error, and so is an entry that gives a name a label or a rationale that the name cannot hold or gives one attribute twice.
