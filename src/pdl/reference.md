@@ -525,7 +525,7 @@ A finding is one hole or one note that the compiler reports about a module, with
 - `UNKNOWN_VALUE`: an unknown value has no provisional decision.
 - `MISSING_SOURCE`: an unknown has no source.
 - `MISSING`: a required part, such as an initial state or the time limit of a clause that `time` causes, is absent.
-- `TOO_LARGE`: a check that only enumeration can run would pass the enumeration limit and was not run.
+- `TOO_LARGE`: a check that only enumeration can run would pass the enumeration limit and was not run, or the solver did not decide a check within its time limit.
 - `INCONSISTENT`: two modules of one plan define a name in conflicting ways.
 
 The non-blocking kinds are notes:

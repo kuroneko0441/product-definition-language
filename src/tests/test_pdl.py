@@ -1685,8 +1685,9 @@ class SolverTest(unittest.TestCase):
     def test_a_reachability_query_that_reaches_the_timeout_is_undecided(self):
         canceled = mock.patch("z3.Fixedpoint.query", side_effect=z3.Z3Exception(b"canceled"))
         with mock.patch("pdl.checks.SYSTEM_LIMIT", 0), canceled:
-            kinds = [f.kind for f in check(parse_module(CROSS_MACHINES)) if f.blocking]
-        self.assertNotIn("UNREACHABLE", kinds)
+            found = [(f.kind, f.subject) for f in check(parse_module(CROSS_MACHINES)) if f.blocking]
+        self.assertIn(("TOO_LARGE", ("T", "Done")), found)
+        self.assertNotIn("UNREACHABLE", [kind for kind, _ in found])
         broken = mock.patch("z3.Fixedpoint.query", side_effect=z3.Z3Exception(b"invalid argument"))
         with mock.patch("pdl.checks.SYSTEM_LIMIT", 0), broken, self.assertRaises(z3.Z3Exception):
             check(parse_module(CROSS_MACHINES))

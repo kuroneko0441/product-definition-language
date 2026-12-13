@@ -1676,7 +1676,11 @@ def check_system(module: Module, index: Index) -> list[Finding]:
             for state in machine.states:
                 if machine.replica or module.imported(machine.line) or state not in reachable_from(machine.initial, forward):
                     continue
-                if index.symbolic.reach(([], [Atom(machine.name, "=", state)])) is False:
+                answer = index.symbolic.reach(([], [Atom(machine.name, "=", state)]))
+                if answer is True:
+                    message = f"the solver could not decide whether state {state} of {machine.name} is reached"
+                    result.append(Finding("TOO_LARGE", message, machine.line, subject=(machine.name, state)))
+                elif answer is False:
                     result.append(
                         Finding(
                             "UNREACHABLE",
