@@ -2106,7 +2106,6 @@ def check_machines(module: Module, index: Index) -> list[Finding]:
             findings.extend(check_changes(machine, index, reported))
         if not machine.replica and not module.imported(machine.line):
             findings.extend(check_machine(machine, index, edges.get(machine.name)))
-            findings.extend(shared_stored_texts(machine.name, "states", machine.state_stored, machine.line))
     return findings
 
 

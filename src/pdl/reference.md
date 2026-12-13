@@ -445,7 +445,7 @@ text {
 The entries mean:
 
 - A string after a name is its label, and `why` gives its rationale.
-- `<Enum>.<Value>` and `<Machine>.<State>` label a value or a state, and `stored` gives the text that a database holds for it.
+- `<Enum>.<Value>` and `<Machine>.<State>` label a value or a state, and `stored` gives the text that a database holds for it. Two values of an enum cannot share a stored text. Two states of a machine can share one when another column tells them apart, and the `why` of the states says which column does.
 - `<Entity>.<field>`, `<Machine>.<Event>`, and `<Machine>.<Counter>` label a member. A field and an event also take `why`, and the rationale of an event covers every clause of it.
 - `<Machine>.<Event>.<tag>` and the tag of a rule attach a rationale to a clause or a rule, and `after` records a time limit of a clause as text.
 - `<Machine>.<Event>.else` names the `else` clause of an event, and `<Machine>.else` names the `else` clause of the machine declaration. `<Machine>.else` takes only `why`, which becomes the rationale of that clause in every event that receives it.

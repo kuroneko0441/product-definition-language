@@ -2138,12 +2138,12 @@ class TextAttributeTest(unittest.TestCase):
         silent = parse_module(DOOR.replace(' why "매장에서 문을 관리한다."', "").replace(' why "출입 기록을 남긴다."', "").replace(' why "관리자가 출입을 허락한다."', ""))
         self.assertNotIn("## 주체와 동작", render(silent, check(silent)))
 
-    def test_two_states_of_a_machine_cannot_share_a_stored_text(self):
-        clash = DOOR.replace('stored "OPENED"', 'stored "CLOSED"')
-        messages = [finding.message for finding in check(parse_module(clash)) if finding.kind == "DUPLICATE"]
-        self.assertEqual(messages, ["states Closed, Opened of Door share the stored text 'CLOSED'"])
+    def test_two_states_of_a_machine_can_share_a_stored_text(self):
+        shared = parse_module(DOOR.replace('stored "OPENED"', 'stored "CLOSED"'))
+        self.assertEqual([finding for finding in check(shared) if finding.blocking], [])
+        self.assertEqual(shared.machines[0].state_stored, {"Closed": "CLOSED", "Opened": "CLOSED"})
         instances = SHOP + 'text {\nFlow.Open stored "X"\nFlow.Done stored "X"\n}\n'
-        self.assertEqual(Counter(finding.kind for finding in check(parse_module(instances)))["DUPLICATE"], 1)
+        self.assertEqual(Counter(finding.kind for finding in check(parse_module(instances)))["DUPLICATE"], 0)
 
     def test_consistency_compares_the_stored_texts_of_a_machine(self):
         machine = "module %s\nactor X\nM : {A, B} init A final {B}\nM.Go @X {\nM = A => M' = B\n}\ntext { M.A stored \"%s\" }\n"
