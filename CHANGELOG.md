@@ -2,6 +2,22 @@
 
 This file records the notable changes of each release of the plan definition language (PDL) compiler. Each release is tagged `v<version>` in the Git repository.
 
+## 0.9.0 - 2026-12-14
+
+This release adds the following features:
+
+- A finding with a counterexample retells it as a sentence in the labels of the `text` block, with the actor, the parameter values, and the free values of each step. The text output and a draft show it under the finding, and JSON output gives it as `narrative` and the steps of the witness as `steps`.
+- `source` in the `text` block names where a rule, a clause, an `else` clause, an event of a machine, or an event without a machine comes from, and the generated document shows it under the item.
+- `RACE` notes two events of different actors that one reachable state accepts when the two orders of processing them end differently, and the generated document lists each race with both orders under concurrent requests.
+- `pdl scenarios` writes event sequences that apply every clause in every reached source state and show each refusal of a machine once, each with a sentence and, where a run can express it, a run.
+- `pdl diff` compares two versions of a plan, or the plan with a git revision through `--base`, and reports the changed definitions, findings, levels, reachable states, outcomes, and incompatible stored texts.
+- `pdl stored` writes the stored texts of a plan as a JSON snapshot with `--output` and compares a snapshot with the plan with `--check`.
+
+This release changes the following behavior:
+
+- `build`, `check`, and the generated document report `RACE` notes, which bound no level.
+- The witness in JSON output has `steps` and `orders`, and each finding has `narrative`.
+
 ## 0.8.0 - 2026-12-13
 
 This release adds the following features:
