@@ -2,6 +2,26 @@
 
 This file records the notable changes of each release of the plan definition language (PDL) compiler. Each release is tagged `v<version>` in the Git repository.
 
+## 0.8.0 - 2026-12-13
+
+This release adds the following features:
+
+- `count(x in S: f)` compares the number of values or instances for which `f` holds with a number, a constant, or a counter, so a guard keeps a limit on how many instances hold a state at once and an invariant checks it.
+- `import` carries `pred` and `fun` definitions into the importing file and every file that imports it.
+- A change copies the value of another field into a `var` field, as in `this.kept' = this.mark`, and `all x in <Entity>, y in <Entity>: <formula> => <change>` binds several instances in one change.
+- Two states of a machine can share a stored text.
+
+This release changes the following behavior:
+
+- A definition named `count` is a syntax error.
+- A definition that the importing module declares under the name of an imported `pred` or `fun` is reported as `DUPLICATE`.
+- A constant that only the bounds of counts read is checked up to one past the largest number that those counts reach, and a finding names that value for every larger one.
+- A state whose reachability the solver does not decide within its time limit is reported as `TOO_LARGE`.
+
+This release fixes the following problem:
+
+- A reachability query that reaches the solver time limit no longer stops the compiler with a z3 `canceled` exception.
+
 ## 0.7.0 - 2026-11-26
 
 This release adds the following features:
