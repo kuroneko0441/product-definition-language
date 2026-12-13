@@ -13,6 +13,7 @@ from .diff import ModuleDiff, Unreadable, checkout, compare_trees
 from .model import Design, Module
 from .narrate import narrate, narrate_outcome, narrate_refusal
 from .scenarios import Scenario, generate
+from .stored import differences, snapshot
 from .syntax import PdlSyntaxError, parse
 from .project import beside, compare, load
 from .prose import Names
@@ -70,9 +71,10 @@ def process(path: Path, options: argparse.Namespace, records: list[dict]) -> boo
         if human:
             print(f"{module.name}: build failed")
         return False
-    options.output.mkdir(parents=True, exist_ok=True)
+    output = options.output or Path("build")
+    output.mkdir(parents=True, exist_ok=True)
     suffix = ".draft.md" if failed else ".md"
-    target = options.output / f"{module.name}{suffix}"
+    target = output / f"{module.name}{suffix}"
     if isinstance(module, Design):
         document = render_design(module, beside(path), findings, options.language, draft=failed)
     else:
@@ -213,6 +215,37 @@ def compare_versions(options: argparse.Namespace) -> bool:
     return True
 
 
+def export_stored(options: argparse.Namespace) -> bool:
+    plan = load(expand(options.paths))
+    for error in plan.errors:
+        print(f"{error.path}:{error.line}: HOLE SYNTAX {error.message}")
+    for path, error in plan.unreadable:
+        print(f"{path}: cannot read the file: {error}", file=sys.stderr)
+    result = snapshot(plan.modules)
+    for conflict in result.conflicts:
+        print(conflict)
+    if plan.errors or plan.unreadable or result.conflicts:
+        return False
+    text = json.dumps(result.record(), ensure_ascii=False, indent=2) + "\n"
+    if options.check:
+        try:
+            expected = json.loads(options.check.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            print(f"{options.check}: cannot read the snapshot: {error}", file=sys.stderr)
+            return False
+        found = differences(expected, result.record())
+        for line in found:
+            print(line)
+        print(f"{options.check}: {'differs from the plan' if found else 'matches the plan'}")
+        return not found
+    if options.output:
+        options.output.write_text(text, encoding="utf-8")
+        print(f"{options.output}: written")
+    else:
+        print(text, end="")
+    return True
+
+
 def release() -> str:
     try:
         return version("plan-definition-language")
@@ -222,14 +255,15 @@ def release() -> str:
 
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="pdl")
-    parser.add_argument("command", choices=["build", "check", "consistency", "scenarios", "diff", "reference"])
+    parser.add_argument("command", choices=["build", "check", "consistency", "scenarios", "diff", "stored", "reference"])
     parser.add_argument("paths", nargs="*", type=Path)
-    parser.add_argument("--output", type=Path, default=Path("build"))
+    parser.add_argument("--output", type=Path, help="the directory that build writes to, build unless given, or the file that stored writes")
     parser.add_argument("--language", choices=["ko", "en"], default="ko")
     parser.add_argument("--draft", action="store_true")
     parser.add_argument("--format", choices=["text", "json"], default="text")
     parser.add_argument("--require", choices=LEVELS, default=DEFAULT_LEVEL)
     parser.add_argument("--base", help="the git revision that diff compares the paths with")
+    parser.add_argument("--check", type=Path, help="the snapshot that stored compares the plan with")
     parser.add_argument("--version", action="version", version=f"pdl {release()}")
     options = parser.parse_args(arguments)
     if options.command == "reference":
@@ -243,6 +277,8 @@ def main(arguments: list[str] | None = None) -> int:
         return 0 if list_scenarios(options.paths, options) else 1
     if options.command == "diff":
         return 0 if compare_versions(options) else 1
+    if options.command == "stored":
+        return 0 if export_stored(options) else 1
     records: list[dict] = []
     results = [process(path, options, records) for path in expand(options.paths)]
     if options.format == "json":

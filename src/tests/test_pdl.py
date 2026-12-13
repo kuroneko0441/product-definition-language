@@ -4759,6 +4759,39 @@ class DiffTest(unittest.TestCase):
         self.assertIn("diff needs an old and a new path", error.getvalue())
 
 
+class StoredTest(unittest.TestCase):
+    def run_stored(self, *arguments: str) -> tuple[int, str]:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = main(["stored", *arguments])
+        return code, output.getvalue()
+
+    def test_the_snapshot_is_written_and_checked_against_the_plan(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "m.pdl").write_text(STORED, encoding="utf-8")
+            snapshot = root / "stored.json"
+            self.assertEqual(self.run_stored(str(root / "m.pdl"), "--output", str(snapshot))[0], 0)
+            self.assertEqual(
+                json.loads(snapshot.read_text(encoding="utf-8")),
+                {"enums": {}, "machines": {"Booking": {"Cancelled": "CANCELLED", "Confirmed": "CONFIRMED"}}},
+            )
+            self.assertEqual(self.run_stored(str(root), "--check", str(snapshot)), (0, f"{snapshot}: matches the plan\n"))
+            (root / "m.pdl").write_text(STORED.replace('stored "CONFIRMED"', 'stored "OK"'), encoding="utf-8")
+            code, output = self.run_stored(str(root), "--check", str(snapshot))
+        self.assertEqual(code, 1)
+        self.assertIn("Booking.Confirmed: snapshot CONFIRMED, plan OK\n", output)
+
+    def test_two_modules_that_store_one_name_differently_fail(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "a.pdl").write_text(STORED, encoding="utf-8")
+            (root / "b.pdl").write_text(STORED.replace("module m", "module n").replace('stored "CONFIRMED"', 'stored "OK"'), encoding="utf-8")
+            code, output = self.run_stored(str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("INCONSISTENT the stored texts of Booking differ from", output)
+
+
 NEVER_GLARE = "prop never_glare: always all p in OcrReportPhoto: p.cause != Glare\n"
 
 

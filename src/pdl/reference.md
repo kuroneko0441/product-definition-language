@@ -566,6 +566,14 @@ A plan splits into modules that the compiler builds one at a time, and `pdl cons
 
 `--format json` prints the same changes, and the command fails only when a file cannot be read or parsed.
 
+## Stored texts
+
+`pdl stored <paths>` prints the stored texts of every module as one JSON snapshot, which maps each enum and each machine to its values or states that have a stored text. An app commits the snapshot and compares the values that its code and its database constraints hold with it, so a test of the app needs neither the plan nor the compiler:
+
+- `--output <file>` writes the snapshot to the file.
+- `--check <file>` compares a snapshot with the plan, names each value whose stored text differs, and fails when one does.
+- Two modules that give one enum or machine different stored texts are `INCONSISTENT`, and the command fails.
+
 ## Test scenarios
 
 `pdl scenarios` writes event sequences for testing an implementation of each module:

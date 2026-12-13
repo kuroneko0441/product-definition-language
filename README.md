@@ -23,6 +23,8 @@ pdl check plans/ --format json      # prints the findings as JSON and writes not
 pdl consistency plans/              # compares the modules of one plan
 pdl scenarios plans/                # lists event sequences that test every clause and refusal
 pdl diff plans/ --base HEAD         # reports what changed since a git revision, with incompatible stored texts
+pdl stored plans/ --output stored.json   # writes the stored texts as a snapshot for an app
+pdl stored plans/ --check stored.json    # fails when the snapshot differs from the plan
 pdl reference                       # prints the language reference of this release
 pdl --version
 ```
