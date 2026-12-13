@@ -21,6 +21,7 @@ pdl build plans/                    # builds every module and design file in a d
 pdl build plans/ --require poc      # builds every module that has no contradiction
 pdl check plans/ --format json      # prints the findings as JSON and writes nothing
 pdl consistency plans/              # compares the modules of one plan
+pdl scenarios plans/                # lists event sequences that test every clause and refusal
 pdl reference                       # prints the language reference of this release
 pdl --version
 ```

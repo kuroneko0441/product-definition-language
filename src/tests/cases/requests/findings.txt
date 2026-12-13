@@ -1,1 +1,1 @@
-35: NOTE RACE ReopenPicked and Task2.Flow: Start can be requested together after: Task1.Flow: Start, and the order changes the outcome: ReopenPicked then Task2.Flow: Start ends with Task2.Flow=Running, Task2.Lock=Held; Task2.Flow: Start then ReopenPicked refuses the second
+35: NOTE RACE ReopenPicked and Task1.Flow: Start can be requested together at the start, and the order changes the outcome: ReopenPicked then Task1.Flow: Start ends with Task1.Flow=Running, Task1.Lock=Held; Task1.Flow: Start then ReopenPicked refuses the second

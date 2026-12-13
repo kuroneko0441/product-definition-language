@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import tempfile
 import unittest
 from collections import Counter
@@ -26,8 +27,9 @@ from pdl.checks import (
 from pdl.cli import check_consistency, main
 from pdl.ground import expand
 from pdl.model import TIME_ACTOR
-from pdl.narrate import narrate
+from pdl.narrate import narrate, narrate_refusal
 from pdl.prose import Names
+from pdl.scenarios import generate
 from pdl.project import beside, compare, load
 from pdl.render import render, render_design
 from pdl import syntax
@@ -4615,6 +4617,61 @@ class RaceTest(unittest.TestCase):
         module = parse_module(RACING)
         document = render(module, check(module), "ko")
         self.assertIn("## 동시 요청\n\n- 시작 상태에서 고객의 '예약 취소'와", document)
+
+
+CASES = Path(__file__).parent / "cases"
+
+
+class ScenarioTest(unittest.TestCase):
+    def test_the_scenarios_accept_every_clause_and_replay_as_runs(self):
+        text = (CASES / "booking" / "booking.pdl").read_text(encoding="utf-8")
+        module = parse_module(text)
+        plan = generate(module)
+        accepted = [scenario for scenario in plan.scenarios if scenario.end is not None]
+        clauses = {
+            (machine.name, transition.event, transition.line) for machine in module.machines for transition in machine.transitions
+        }
+        covered = {tuple(name.replace("@", ".").split(".")) for scenario in accepted for name in scenario.covers}
+        self.assertEqual({(m, e, int(line)) for m, e, line in covered}, clauses)
+        runs = "\n".join(scenario.run for scenario in accepted)
+        self.assertTrue(all(scenario.run for scenario in accepted))
+        replayed = check(parse_module(text.replace("\ntext {", f"\n{runs}\ntext {{", 1)))
+        self.assertEqual([f for f in replayed if f.kind == "SCENARIO_FAILED"], [])
+
+    def test_a_refusal_is_shown_once_for_each_state_and_event(self):
+        plan = generate(parse_module(RACING))
+        refused = [(scenario.steps[-1].machine, scenario.steps[-1].event, len(scenario.steps)) for scenario in plan.scenarios if scenario.end is None]
+        self.assertEqual(refused, [("Booking", "Confirm", 2)])
+        self.assertEqual(
+            narrate_refusal(plan.scenarios[-1].steps, Names(parse_module(RACING), "ko"), "ko"),
+            "직원의 '예약 확정' 순서로 진행한 뒤 직원의 '예약 확정'을 요청하면 처리되지 않는다.",
+        )
+
+    def test_a_copy_of_an_instance_counts_once_and_takes_no_run(self):
+        plan = generate(parse_module((CASES / "shop" / "shop.pdl").read_text(encoding="utf-8")))
+        accepted = [scenario for scenario in plan.scenarios if scenario.end is not None]
+        self.assertEqual(len(accepted), 2)
+        self.assertEqual([scenario.run for scenario in accepted], ["", ""])
+
+    def test_a_module_past_the_enumeration_limit_takes_no_scenario(self):
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 1):
+            plan = generate(parse_module(RACING))
+        self.assertEqual((plan.enumerated, plan.scenarios), (False, []))
+
+    def test_the_command_prints_each_scenario_with_its_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "m.pdl"
+            path.write_text(RACING, encoding="utf-8")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(main(["scenarios", str(path)]), 0)
+            self.assertIn("m: 4 scenarios\n  1. 직원의 '예약 확정' → 고객의 '예약 취소' 순서로 진행하면 예약이 '취소됨'인 상태가 된다.\n", output.getvalue())
+            self.assertIn("     run scenario_1: Booking = Requested & Lamp = Off -> Booking.Confirm, Booking.Cancel", output.getvalue())
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                main(["scenarios", str(path), "--format", "json"])
+            record = json.loads(output.getvalue())[0]
+            self.assertEqual((record["module"], len(record["scenarios"]), record["scenarios"][-1]["run"]), ("m", 4, None))
 
 
 NEVER_GLARE = "prop never_glare: always all p in OcrReportPhoto: p.cause != Glare\n"

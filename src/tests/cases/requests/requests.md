@@ -82,7 +82,7 @@ stateDiagram-v2
 
 ## 동시 요청
 
-- Labeler의 'Task1 작업 흐름 시작' 순서로 진행한 뒤 작업 재개의 '선택 작업 재개'와 Labeler의 'Task2 작업 흐름 시작'을 함께 요청하면 처리 순서에 따라 결과가 상이하다. 작업 재개의 '선택 작업 재개' 다음 Labeler의 'Task2 작업 흐름 시작' 순서이면 Task2 작업 흐름이 '진행 중', Task2 작업 잠금이 'Held'인 상태가 된다. Labeler의 'Task2 작업 흐름 시작' 다음 작업 재개의 '선택 작업 재개' 순서이면 작업 재개의 '선택 작업 재개'는 처리되지 않는다.
+- 시작 상태에서 작업 재개의 '선택 작업 재개' (Task1 picked 'Yes', Task2 picked 'Yes')와 Labeler의 'Task1 작업 흐름 시작'을 함께 요청하면 처리 순서에 따라 결과가 상이하다. 작업 재개의 '선택 작업 재개' (Task1 picked 'Yes', Task2 picked 'Yes') 다음 Labeler의 'Task1 작업 흐름 시작' 순서이면 Task1 작업 흐름이 '진행 중', Task1 작업 잠금이 'Held'인 상태가 된다. Labeler의 'Task1 작업 흐름 시작' 다음 작업 재개의 '선택 작업 재개' (Task1 picked 'Yes', Task2 picked 'Yes') 순서이면 작업 재개의 '선택 작업 재개' (Task1 picked 'Yes', Task2 picked 'Yes')는 처리되지 않는다.
 
 ## 부록
 

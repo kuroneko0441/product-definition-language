@@ -52,8 +52,10 @@ def chosen_text(names: Names, step: Step, korean: bool) -> str:
     for variable, value in step.chosen.items():
         parameter = base(variable)
         kind = names.parameter_types.get(chosen_variable(base(step.machine), step.event, parameter), "")
-        shown = names.value_labels.get((kind, value)) or value
-        title = names.show(kind) if kind else parameter
+        if kind:
+            title, shown = names.show(kind), names.value_labels.get((kind, value)) or value
+        else:
+            title, shown = owner_name(names, variable), value_name(names, variable, value)
         parts.append(f"{title} '{shown}'" if korean else f"{title} {shown}")
     return f" ({', '.join(parts)})" if parts else ""
 
@@ -103,6 +105,28 @@ def race_text(names: Names, witness: Witness, korean: bool) -> str:
         return f"{where} {together} {orders}"
     where = f"After {', then '.join(steps)}," if steps else "At the start,"
     return f"{where} {first} and {second} requested together end differently by order. {orders}"
+
+
+def narrate_outcome(steps: list[Step], changes: dict[str, str], names: Names, language: str) -> str:
+    """Retells a path with the values that it changes."""
+    if changes:
+        return narrate(Witness(changes, [], steps), names, language)
+    korean = language == "ko"
+    told = [step_text(names, step, korean) for step in steps]
+    if korean:
+        return f"{' → '.join(told)} 순서로 진행해도 상태가 변하지 않는다."
+    return f"After {', then '.join(told)}, nothing changes."
+
+
+def narrate_refusal(steps: list[Step], names: Names, language: str) -> str:
+    """Retells a path whose last event the plan refuses."""
+    korean = language == "ko"
+    *before, last = (step_text(names, step, korean) for step in steps)
+    if korean:
+        where = f"{' → '.join(before)} 순서로 진행한 뒤" if before else "시작 상태에서"
+        return f"{where} {attach(last, '을', '를')} 요청하면 처리되지 않는다."
+    where = f"After {', then '.join(before)}," if before else "At the start,"
+    return f"{where} {last} is refused."
 
 
 def narrate(witness: Witness, names: Names, language: str) -> str:

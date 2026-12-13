@@ -100,6 +100,7 @@ class Step:
     # The machine that owns the event, empty for an event without a machine.
     machine: str
     actors: list[str]
+    # The values of the parameters of the event and of the free values that its guard reads.
     chosen: dict[str, str]
 
 
@@ -181,8 +182,8 @@ class System:
         action = self.actions[move.action]
         return Step(action.origin.event, action.machine, list(action.origin.actors), dict(move.chosen))
 
-    def route(self, config: tuple) -> list[Step]:
-        """Returns the events of the shortest path to a configuration, which follow the moves that first reached each one."""
+    def trail(self, config: tuple) -> tuple[tuple, list[Move]]:
+        """Returns the start and the moves of the shortest path to a configuration, which follow the moves that first reached each one."""
         path = []
         while (previous := self.seen[config]) is not None:
             label = self.steps[config]
@@ -191,9 +192,12 @@ class System:
                 for move in self.moves.get(previous, ())
                 if move.successor == config and self.actions[move.action].label == label
             )
-            path.append(self.step(move))
+            path.append(move)
             config = previous
-        return list(reversed(path))
+        return config, list(reversed(path))
+
+    def route(self, config: tuple) -> list[Step]:
+        return [self.step(move) for move in self.trail(config)[1]]
 
     def witness(self, config: tuple, assignment: dict[str, str] | None = None) -> Witness:
         shown = self.fixed(config) if assignment is None else assignment
@@ -625,8 +629,12 @@ def check(module: Module, require: str = DEFAULT_LEVEL) -> list[Finding]:
 class Analysis:
     module: Module
     index: Index
-    # The enumerated configurations of every machine, or None when they pass the enumeration limit.
+    # The enumerated configurations of every machine, or None when the module has no machine or its states pass the limit.
     system: System | None
+
+    @property
+    def limited(self) -> bool:
+        return self.index.symbolic is not None
 
 
 def analyze(module: Module) -> Analysis:
@@ -1823,7 +1831,8 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
                 continue
             behind.setdefault(successor, []).append(config)
             system.ahead.setdefault(config, []).append((action.label, successor))
-            chosen = tuple(sorted((name, value) for name, value in enabling[0].items() if name in module.choices))
+            read = set(action.free) | set(module.choices)
+            chosen = tuple(sorted((name, value) for name, value in enabling[0].items() if name in read))
             system.moves.setdefault(config, []).append(Move(positions[id(action)], successor, chosen))
             for position, (invariant, formula, enums) in enumerate(mixed):
                 if position in broken:

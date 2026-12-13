@@ -9,7 +9,9 @@ from pathlib import Path
 
 from .checks import DEFAULT_LEVEL, LEVELS, Finding, achieved, compile_text
 from .model import Design, Module
-from .narrate import narrate
+from .narrate import narrate, narrate_outcome, narrate_refusal
+from .scenarios import Scenario, generate
+from .syntax import PdlSyntaxError, parse
 from .project import beside, compare, load
 from .prose import Names
 from .reference import reference
@@ -109,6 +111,50 @@ def check_consistency(paths: list[Path]) -> bool:
     return clean and not any(finding.blocking for finding in findings)
 
 
+def scenario_record(scenario: Scenario, names: Names, language: str) -> dict:
+    if scenario.end is None:
+        narrative = narrate_refusal(scenario.steps, names, language)
+    else:
+        changes = {name: value for name, value in scenario.end.items() if scenario.start.get(name) != value}
+        narrative = narrate_outcome(scenario.steps, changes, names, language)
+    return {**asdict(scenario), "run": scenario.run or None, "narrative": narrative}
+
+
+def list_scenarios(paths: list[Path], options: argparse.Namespace) -> bool:
+    records = []
+    clean = True
+    for path in expand(paths):
+        try:
+            module = parse(path.read_text(encoding="utf-8"), path)
+        except (OSError, UnicodeDecodeError) as error:
+            print(f"{path}: cannot read the file: {error}", file=sys.stderr)
+            clean = False
+            continue
+        except PdlSyntaxError as error:
+            print(f"{error.path or path}:{error.line}: HOLE SYNTAX {error.message}")
+            clean = False
+            continue
+        if not isinstance(module, Module):
+            continue
+        plan = generate(module)
+        names = Names(module, options.language)
+        scenarios = [scenario_record(scenario, names, options.language) for scenario in plan.scenarios]
+        records.append({"path": str(path), "module": module.name, "enumerated": plan.enumerated, "scenarios": scenarios})
+        if options.format == "json":
+            continue
+        if not plan.enumerated:
+            print(f"{module.name}: the states pass the enumeration limit, so no scenario was generated")
+            continue
+        print(f"{module.name}: {len(scenarios)} scenarios")
+        for number, scenario in enumerate(scenarios, start=1):
+            print(f"  {number}. {scenario['narrative']}")
+            if scenario["run"]:
+                print(f"     {scenario['run']}")
+    if options.format == "json":
+        print(json.dumps(records, ensure_ascii=False, indent=2))
+    return clean
+
+
 def release() -> str:
     try:
         return version("plan-definition-language")
@@ -118,7 +164,7 @@ def release() -> str:
 
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="pdl")
-    parser.add_argument("command", choices=["build", "check", "consistency", "reference"])
+    parser.add_argument("command", choices=["build", "check", "consistency", "scenarios", "reference"])
     parser.add_argument("paths", nargs="*", type=Path)
     parser.add_argument("--output", type=Path, default=Path("build"))
     parser.add_argument("--language", choices=["ko", "en"], default="ko")
@@ -134,6 +180,8 @@ def main(arguments: list[str] | None = None) -> int:
         parser.error(f"{options.command} needs at least one path")
     if options.command == "consistency":
         return 0 if check_consistency(options.paths) else 1
+    if options.command == "scenarios":
+        return 0 if list_scenarios(options.paths, options) else 1
     records: list[dict] = []
     results = [process(path, options, records) for path in expand(options.paths)]
     if options.format == "json":
