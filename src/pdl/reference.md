@@ -504,7 +504,7 @@ A design file reaches no level. `pdl build` writes a document that lists the lin
 
 ## Findings
 
-A finding is one hole or one note that the compiler reports about a module, with a kind, a source file and line, and a message. A blocking finding fails the build. The blocking kinds at the default required level are:
+A finding is one hole or one note that the compiler reports about a module, with a kind, a source file and line, and a message. A finding with a counterexample also retells it as a sentence in the labels of the `text` block, which names the actor, the event, and the parameter values of each step and the values that the counterexample ends with. A blocking finding fails the build. The blocking kinds at the default required level are:
 
 - `SYNTAX`: the module or a file it imports does not follow this reference.
 - `UNDEFINED`: a name is used but not defined, a clause sets a field without the `var` mark, a counter of another machine, or an imported machine, a value is outside the set of a field, a parameter ranges over a set that is not an enum or a scoped entity, or a `fair` statement names an event whose guard reads a free value.

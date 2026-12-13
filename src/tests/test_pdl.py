@@ -8,9 +8,25 @@ from unittest import mock
 
 import z3
 
-from pdl.checks import Index, check, check_design, check_machine, compile_text, entering, kind_level, without_unread_imports
+from pdl.checks import (
+    Index,
+    Step,
+    Witness,
+    analyze,
+    check,
+    check_design,
+    check_machine,
+    check_system,
+    compile_text,
+    entering,
+    kind_level,
+    without_unread_imports,
+)
 from pdl.cli import check_consistency, main
 from pdl.ground import expand
+from pdl.model import TIME_ACTOR
+from pdl.narrate import narrate
+from pdl.prose import Names
 from pdl.project import beside, compare, load
 from pdl.render import render, render_design
 from pdl import syntax
@@ -2680,7 +2696,8 @@ class ReferenceTest(unittest.TestCase):
                 [(Path(f["path"]).name, f["line"], f["kind"], f["key"]) for f in reported],
                 [("bad.pdl", 2, "SYNTAX", "SYNTAX:"), ("m.pdl", 3, "UNCOVERED", "UNCOVERED:X/Do/R")],
             )
-            self.assertEqual(reported[1]["witness"], {"assignment": {}, "path": []})
+            self.assertEqual(reported[1]["witness"], {"assignment": {}, "path": [], "steps": []})
+            self.assertIsNone(reported[1]["narrative"])
             self.assertEqual(reported[1]["subject"], ["X", "Do", "R"])
             self.assertFalse((root / "build").exists())
             text = io.StringIO()
@@ -4479,6 +4496,63 @@ class SharedEncodingTest(unittest.TestCase):
         encoded = encoder.encode(ForAll("v", "Flag", body), environment, None, shared)
         self.assertNotIn(id(body), shared)
         self.assertTrue(z3.eq(encoded, z3.And(environment["A"] == 0, environment["A"] == 1)))
+
+
+NEVER_GLARE = "prop never_glare: always all p in OcrReportPhoto: p.cause != Glare\n"
+
+
+class NarrativeTest(unittest.TestCase):
+    def test_a_counterexample_is_retold_with_labels_actors_and_parameter_values(self):
+        module = parse_module(CAUSES + CAUSES_TEXT + NEVER_GLARE)
+        witness = check(module)[0].witness
+        assert witness is not None
+        self.assertEqual(
+            witness.steps, [Step("RecordCause", "OcrReportPhoto1.Report", ["EditGroundTruth"], {CAUSE_VARIABLE: "Glare"})]
+        )
+        self.assertEqual(
+            narrate(witness, Names(module, "ko"), "ko"),
+            "정답 편집의 'OcrReportPhoto1 보고 원인 기록' (원인 '반사') 순서로 진행하면"
+            " OcrReportPhoto1 보고가 '열림', OcrReportPhoto1 원인이 '반사'인 상태가 된다.",
+        )
+        self.assertEqual(
+            narrate(witness, Names(module, "en"), "en"),
+            "After EditGroundTruth: OcrReportPhoto1 Report RecordCause (Cause Glare),"
+            " OcrReportPhoto1 Report is Open and OcrReportPhoto1 cause is Glare.",
+        )
+
+    def test_a_case_without_events_is_retold_as_a_condition(self):
+        module = parse_module(CAUSES + CAUSES_TEXT)
+        names = Names(module, "ko")
+        self.assertEqual(narrate(Witness({"Cause": "Blur"}, []), names, "ko"), "원인이 '흐림'인 경우이다.")
+        self.assertEqual(narrate(Witness({}, []), names, "ko"), "")
+        self.assertEqual(narrate(Witness({}, ["M: Go"]), names, "ko"), "M: Go 순서로 진행하면 이 상태에 도달한다.")
+        time = Witness({}, [], [Step("Expire", "", [TIME_ACTOR], {})])
+        self.assertEqual(narrate(time, names, "ko"), "시간 경과의 'Expire' 순서로 진행하면 이 상태에 도달한다.")
+        self.assertEqual(narrate(time, names, "en"), "The state is reached after time: Expire.")
+        self.assertEqual(narrate(Witness({"Cause": "Blur"}, []), names, "en"), "When 원인 is 흐림.")
+
+    def test_the_text_output_and_the_draft_show_the_narrative(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "photos.pdl"
+            path.write_text(CAUSES + CAUSES_TEXT + NEVER_GLARE, encoding="utf-8")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                main(["build", str(path), "--draft", "--output", directory])
+            self.assertIn("\n    정답 편집의 'OcrReportPhoto1 보고 원인 기록'", output.getvalue())
+            draft = (Path(directory) / "photos.draft.md").read_text(encoding="utf-8")
+            self.assertIn("\n  - 정답 편집의 'OcrReportPhoto1 보고 원인 기록'", draft)
+
+    def test_analysis_enumerates_a_module_that_no_check_enumerates(self):
+        module = parse_module(CAUSES)
+        expanded = expand(without_unread_imports(module))[0]
+        index = Index(expanded)
+        check_system(expanded, index)
+        analysis = analyze(module)
+        self.assertIsNone(index.system)
+        assert analysis.system is not None
+        start = next(config for config, parent in analysis.system.seen.items() if parent is None)
+        chosen = [dict(move.chosen).get(CAUSE_VARIABLE) for move in analysis.system.moves[start]]
+        self.assertEqual(chosen, ["Blur", "Glare", "Crop", "none", None])
 
 
 if __name__ == "__main__":

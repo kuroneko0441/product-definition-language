@@ -95,9 +95,20 @@ def base_type(type_name: str) -> str:
 
 
 @dataclass
+class Step:
+    event: str
+    # The machine that owns the event, empty for an event without a machine.
+    machine: str
+    actors: list[str]
+    chosen: dict[str, str]
+
+
+@dataclass
 class Witness:
     assignment: dict[str, str]
     path: list[str]
+    # The events of the path with their actors and parameter values, empty when only the labels of the path are known.
+    steps: list[Step] = field(default_factory=list)
 
 
 @dataclass
@@ -119,6 +130,13 @@ class Outcome:
     rules: list[Rule]
 
 
+@dataclass(frozen=True)
+class Move:
+    action: int
+    successor: tuple
+    chosen: tuple[tuple[str, str], ...]
+
+
 @dataclass
 class System:
     names: list[str]
@@ -130,6 +148,8 @@ class System:
     actions: list[Action]
     ahead: dict[tuple, list[tuple[str, tuple]]] = field(default_factory=dict)
     fair: set[str] = field(default_factory=set)
+    # Each move names the position of its action in actions and the parameter values that the move chose.
+    moves: dict[tuple, list[Move]] = field(default_factory=dict)
 
     def assignment(self, config: tuple) -> dict[str, str]:
         return dict(zip(self.names, config))
@@ -148,8 +168,27 @@ class System:
         route = " -> ".join(self.labels(config)) or "the start"
         return f"{route} with {describe(self.fixed(config))}" if self.rigid else route
 
-    def witness(self, config: tuple) -> Witness:
-        return Witness(self.fixed(config), self.labels(config))
+    def step(self, move: Move) -> Step:
+        action = self.actions[move.action]
+        return Step(action.origin.event, action.machine, list(action.origin.actors), dict(move.chosen))
+
+    def route(self, config: tuple) -> list[Step]:
+        """Returns the events of the shortest path to a configuration, which follow the moves that first reached each one."""
+        path = []
+        while (previous := self.seen[config]) is not None:
+            label = self.steps[config]
+            move = next(
+                move
+                for move in self.moves.get(previous, ())
+                if move.successor == config and self.actions[move.action].label == label
+            )
+            path.append(self.step(move))
+            config = previous
+        return list(reversed(path))
+
+    def witness(self, config: tuple, assignment: dict[str, str] | None = None) -> Witness:
+        shown = self.fixed(config) if assignment is None else assignment
+        return Witness(shown, self.labels(config), self.route(config))
 
 
 class Index:
@@ -570,6 +609,23 @@ def check(module: Module, require: str = DEFAULT_LEVEL) -> list[Finding]:
     for finding in findings:
         finding.path, finding.line = module.locate(finding.line)
     return settle(findings, require)
+
+
+@dataclass
+class Analysis:
+    module: Module
+    index: Index
+    # The enumerated configurations of every machine, or None when they pass the enumeration limit.
+    system: System | None
+
+
+def analyze(module: Module) -> Analysis:
+    """Enumerates the configurations of the machines of a module also when no check of it needs them."""
+    expanded, _ = expand(without_unread_imports(module))
+    expanded, _ = sound_imported_premises(expanded)
+    index = Index(expanded)
+    check_system(expanded, index, force=True)
+    return Analysis(expanded, index, index.system)
 
 
 def check_definitions(module: Module, index: Index) -> list[Finding]:
@@ -1495,7 +1551,7 @@ def check_enums(module: Module, index: Index) -> list[Finding]:
     return findings
 
 
-def check_system(module: Module, index: Index) -> list[Finding]:
+def check_system(module: Module, index: Index, force: bool = False) -> list[Finding]:
     machines = [machine for machine in module.machines if machine.initial in machine.states]
     counters = [(machine.name, counter) for machine in machines for counter in machine.counters]
     rigid = [name for name in module.rigid if name in index.enums]
@@ -1521,7 +1577,8 @@ def check_system(module: Module, index: Index) -> list[Finding]:
         for premise, (formula, enums) in zip(module.premises, index.premise_terms)
         if enums & interesting
     ]
-    if not (machines and (counters or guarded or watched or mixed or pruning or rigid)) and not module.assertions:
+    needed = machines and (counters or guarded or watched or mixed or pruning or rigid)
+    if not (force and machines) and not needed and not module.assertions:
         return []
     counter_order = [counter for _, counter in counters]
     limits = {counter: machine.counters[counter] for machine in machines for counter in machine.counters}
@@ -1583,6 +1640,7 @@ def check_system(module: Module, index: Index) -> list[Finding]:
         actions.append(Action(label, owner, transition, transition.conditions, updates, free, facts, after))
         scopes[id(actions[-1])] = scope
     names = [*(machine.name for machine in machines), *counter_order, *mutable, *rigid]
+    positions = {id(action): position for position, action in enumerate(actions)}
     system = System(names, rigid, interesting, seen, steps, behind, actions)
     describe_path = system.path
 
@@ -1706,7 +1764,7 @@ def check_system(module: Module, index: Index) -> list[Finding]:
                         f"invariant {invariant.name} over machine states fails after: {describe_path(config)} ({describe(assignment)})",
                         invariant.line,
                         subject=(invariant.name,),
-                        witness=Witness(assignment, system.labels(config)),
+                        witness=system.witness(config, assignment),
                     )
                 )
         for action in actions:
@@ -1755,6 +1813,8 @@ def check_system(module: Module, index: Index) -> list[Finding]:
                 continue
             behind.setdefault(successor, []).append(config)
             system.ahead.setdefault(config, []).append((action.label, successor))
+            chosen = tuple(sorted((name, value) for name, value in enabling[0].items() if name in module.choices))
+            system.moves.setdefault(config, []).append(Move(positions[id(action)], successor, chosen))
             for position, (invariant, formula, enums) in enumerate(mixed):
                 if position in broken:
                     continue
@@ -1770,7 +1830,11 @@ def check_system(module: Module, index: Index) -> list[Finding]:
                                 f" ({describe(result)})",
                                 invariant.line,
                                 subject=(invariant.name,),
-                                witness=Witness(result, [*system.labels(config), action.label]),
+                                witness=Witness(
+                                    result,
+                                    [*system.labels(config), action.label],
+                                    [*system.route(config), system.step(system.moves[config][-1])],
+                                ),
                             )
                         )
                         break
@@ -2091,7 +2155,7 @@ def check_assertions(module: Module, index: Index) -> list[Finding]:
                     f"{label} fails {where} ({describe(state)}){reason}",
                     assertion.line,
                     subject=subject,
-                    witness=Witness(state, system.labels(config)),
+                    witness=system.witness(config, state),
                 )
             )
     return findings

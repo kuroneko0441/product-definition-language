@@ -28,6 +28,7 @@ from .model import (
     Term,
     Transition,
 )
+from .narrate import narrate
 from .project import Plan, union
 from .syntax import conjuncts
 from .prose import (
@@ -863,7 +864,13 @@ def render(module: Module, findings: list[Finding], language: str = "ko", draft:
     lines = [f"# {title}", "", f"{labels['level']}: {level_title(language, level)}", ""]
     if draft:
         lines += [f"## {labels['draft']}", "", labels["draft_note"], ""]
-        lines += [f"- {finding.kind}: {finding.message}" for finding in findings if finding.blocking]
+        for finding in findings:
+            if not finding.blocking:
+                continue
+            lines.append(f"- {finding.kind}: {finding.message}")
+            narrative = narrate(finding.witness, names, language) if finding.witness else ""
+            if narrative:
+                lines.append(f"  - {narrative}")
         lines.append("")
     reported = {f.subject[0] for f in findings if f.kind in ("UNVERIFIED", "UNKNOWN_VALUE") and f.subject}
     pending = [

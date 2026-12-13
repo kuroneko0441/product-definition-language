@@ -3,6 +3,7 @@
 from copy import copy
 from typing import assert_never
 
+from .ground import chosen_variable
 from .model import And, Atom, Can, Count, Eventually, Exists, ForAll, Formula, Implies, InSet, Module, Not, Or, Parameter, Rule
 
 HANGUL_FIRST = 0xAC00
@@ -17,6 +18,20 @@ class Names:
         self.field_labels: dict[tuple[str, str], str] = {}
         self.constants = {constant.name for constant in module.constants}
         self.chosen: dict[str, str] = {}
+        self.event_labels: dict[tuple[str, str], str] = {}
+        self.parameter_types = {
+            chosen_variable(machine.name, event, parameter.name): parameter.type.removesuffix("?")
+            for machine in module.machines
+            for event, parameters in machine.parameters.items()
+            for parameter in parameters
+        }
+        self.parameter_types.update(
+            {
+                chosen_variable("", request.name, parameter.name): parameter.type.removesuffix("?")
+                for request in module.requests
+                for parameter in request.parameters
+            }
+        )
         if language != "ko":
             self.value_labels: dict[tuple[str, str], str] = {}
             return
@@ -47,6 +62,7 @@ class Names:
         for request in module.requests:
             if request.label:
                 self.labels[request.name] = request.label
+                self.event_labels[("", request.name)] = request.label
         self.value_labels = {
             (enum.name, value): label
             for enum in module.enums
@@ -59,6 +75,8 @@ class Names:
                 self.labels[counter] = counter_label
             for state, state_label in machine.state_labels.items():
                 self.value_labels[(machine.name, state)] = state_label
+            for event, event_label in machine.event_labels.items():
+                self.event_labels[(machine.name, event)] = event_label
 
     def show(self, name: str) -> str:
         return self.labels.get(name) or name

@@ -7,6 +7,7 @@
 이 문서는 구멍이 남은 상태의 초안이며, 아래 구멍이 모두 해소되어야 확정된 기획서가 된다.
 
 - INVARIANT_VIOLATED: invariant confirmed_is_paid over machine states fails after: Booking: Confirm (Booking=Confirmed, Payment=Unpaid)
+  - 직원의 '예약 확정' 순서로 진행하면 예약이 '확정됨', 결제가 '미결제'인 상태가 된다.
 
 ## 업무 흐름: 예약
 

@@ -7,6 +7,7 @@
 이 문서는 구멍이 남은 상태의 초안이며, 아래 구멍이 모두 해소되어야 확정된 기획서가 된다.
 
 - TRAP: state Draft of Order1.Flow cannot reach a terminal state once guards and counters are applied after: the start with Member1.standing=Suspended, Member2.standing=Active, Order1.buyer=Member1, Order2.buyer=Member1
+  - Order1 구매자가 'Member1', Member1 standing가 '정지', Member2 standing가 '정상', Order2 구매자가 'Member1'인 경우이다.
 
 ## 업무 흐름: 주문 진행
 

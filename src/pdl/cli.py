@@ -9,7 +9,9 @@ from pathlib import Path
 
 from .checks import DEFAULT_LEVEL, LEVELS, Finding, achieved, compile_text
 from .model import Design, Module
+from .narrate import narrate
 from .project import beside, compare, load
+from .prose import Names
 from .reference import reference
 from .render import render, render_design
 
@@ -23,7 +25,7 @@ def read_module(path: Path, require: str = DEFAULT_LEVEL) -> tuple[Module | Desi
     return compile_text(text, path, require)
 
 
-def finding_record(path: Path, finding: Finding) -> dict:
+def finding_record(path: Path, finding: Finding, narrative: str = "") -> dict:
     return {
         "path": str(finding.path or path),
         "line": finding.line,
@@ -34,6 +36,7 @@ def finding_record(path: Path, finding: Finding) -> dict:
         "message": finding.message,
         "subject": list(finding.subject),
         "witness": asdict(finding.witness) if finding.witness else None,
+        "narrative": narrative or None,
     }
 
 
@@ -43,11 +46,15 @@ def process(path: Path, options: argparse.Namespace, records: list[dict]) -> boo
         return False
     module, findings = compiled
     human = options.format == "text"
+    names = Names(module, options.language) if isinstance(module, Module) else None
     for finding in findings:
-        records.append(finding_record(path, finding))
+        narrative = narrate(finding.witness, names, options.language) if names and finding.witness else ""
+        records.append(finding_record(path, finding, narrative))
         if human:
             label = "HOLE" if finding.blocking else "NOTE"
             print(f"{finding.path or path}:{finding.line}: {label} {finding.kind} {finding.message}")
+            if narrative:
+                print(f"    {narrative}")
     failed = any(finding.blocking for finding in findings)
     if human and isinstance(module, Design):
         print(f"{module.name}: design {'has holes' if failed else 'checked'}")

@@ -7,6 +7,7 @@
 이 문서는 구멍이 남은 상태의 초안이며, 아래 구멍이 모두 해소되어야 확정된 기획서가 된다.
 
 - UNCOVERED: Active on Fail has no outcome when Tries=3, limit=4; Tries=3, limit=5; Tries=4, limit=5 (3 combinations)
+  - 연속 실패 횟수가 '3', 잠금까지의 실패 횟수가 '4'인 경우이다.
 
 ## 확인이 필요한 가정
 

@@ -29,6 +29,7 @@ pdl --version
 A design file lists the screens of a plan and links each one to what the modules in its directory define.
 A module reaches one of the levels `poc`, `logical`, `usable`, and `confirmed`, and `--require` sets the level that a module must reach, which is `usable` unless given.
 In JSON output, each finding has a `key` that stays the same when its wording or line changes, the `subject` names it concerns, the `level` it bounds, and a `witness` with the counterexample values and event path when it has one.
+The `steps` of a witness name the actors and parameter values of each event, and `narrative` retells the counterexample in the labels of the `text` block, which the text output and a draft also show under the finding.
 The generated sentences are Korean unless `--language en` is given.
 A module in the earlier keyword syntax must first be rewritten with `pdl convert` from `v0.2.1`.
 
