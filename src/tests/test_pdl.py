@@ -1682,6 +1682,15 @@ class SolverTest(unittest.TestCase):
         "T.Finish @Ext {\nT = Open & P = Bad => T' = Done\nT = Open => ignore\nT = Done => ignore\n}\n",
     ]
 
+    def test_a_reachability_query_that_reaches_the_timeout_is_undecided(self):
+        canceled = mock.patch("z3.Fixedpoint.query", side_effect=z3.Z3Exception(b"canceled"))
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 0), canceled:
+            kinds = [f.kind for f in check(parse_module(CROSS_MACHINES)) if f.blocking]
+        self.assertNotIn("UNREACHABLE", kinds)
+        broken = mock.patch("z3.Fixedpoint.query", side_effect=z3.Z3Exception(b"invalid argument"))
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 0), broken, self.assertRaises(z3.Z3Exception):
+            check(parse_module(CROSS_MACHINES))
+
     def test_the_solver_agrees_with_enumeration_on_worlds(self):
         for text in self.texts:
             listed = Counter(f.kind for f in check(parse_module(text)) if f.kind in ("CONTRADICTION", "UNCOVERED"))

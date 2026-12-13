@@ -238,7 +238,13 @@ class TransitionSystem:
         for step in self.steps:
             rule(reach(*after.values()), [reach(*before.values()), *self.move(step, before, after)])
         rule(failure(), [reach(*before.values()), *self.block(bad, before)[0]])
-        answer = fixedpoint.query(failure())
+        try:
+            answer = fixedpoint.query(failure())
+        except z3.Z3Exception as error:
+            # Spacer raises canceled instead of answering unknown when it reaches the timeout.
+            if "canceled" not in str(error):
+                raise
+            return None
         return None if answer == z3.unknown else answer == z3.sat
 
     def witness(self, bad: Block) -> tuple[list[str], dict[str, str]]:
