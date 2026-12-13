@@ -1,6 +1,7 @@
 """Expansion of entity instances, paths, and quantifiers into formulas over finite variables."""
 
 import operator
+from collections import Counter
 from dataclasses import dataclass, replace
 from itertools import product
 from typing import assert_never
@@ -157,6 +158,17 @@ def terms(formula: Formula) -> list[str]:
     assert_never(formula)
 
 
+def module_formulas(module: Module) -> list[Formula]:
+    """Returns every formula that the statements, clauses, and runs of a module hold."""
+    formulas = [condition for rule in module.rules for condition in rule.conditions]
+    formulas += [item.formula for item in (*module.invariants, *module.premises, *module.assertions)]
+    formulas += [condition for scenario in module.scenarios for condition in scenario.given]
+    for owner in (*module.machines, *module.requests):
+        formulas += [condition for item in (*owner.transitions, *owner.handlings) for condition in item.conditions]
+        formulas += [change.condition for item in owner.transitions for change in item.changes if change.condition is not None]
+    return formulas
+
+
 def at_least(bodies: list[Formula]) -> list[Formula]:
     """Returns, at each position k from 0 to one past the number of bodies, a formula that holds when at least k of the bodies hold."""
     # Each pass adds one body in front of the suffix that the previous pass covered, so the formulas share the suffix formulas.
@@ -223,8 +235,11 @@ class Expander:
         self.rigid: list[str] = []
         self.mutable: dict[str, str] = {}
         self.bounds: list[Premise] = []
+        cuts = self.count_cuts(module)
         for constant in self.constants.values():
-            values = [str(number) for number in range(constant.low, constant.high + 1)]
+            # Every value at or above the cut gives each count comparison the same truth, so the cut stands for all of them.
+            high = min(constant.high, max(constant.low, cuts[constant.name])) if constant.name in cuts else constant.high
+            values = [str(number) for number in range(constant.low, high + 1)]
             self.variables[constant.name] = EnumDefinition(constant.line, constant.name, values)
             self.rigid.append(constant.name)
         self.choices: dict[tuple[str, str], list[tuple[Parameter, list[Leaf]]]] = {}
@@ -275,6 +290,23 @@ class Expander:
             named = [Atom(chosen_variable(owner, event, parameter.name), "=", leaf.text) for (parameter, _), leaf in zip(read, chosen)]
             result.append((named, {parameter.name: leaf for (parameter, _), leaf in zip(read, chosen)}))
         return result
+
+    def count_cuts(self, module: Module) -> dict[str, int]:
+        """Returns, for each constant that only the bounds of counts read, one more than the largest number that those counts reach."""
+        formulas = module_formulas(module)
+        reads = Counter(term for formula in formulas for term in terms(formula))
+        for machine in module.machines:
+            reads.update(machine.counter_bounds.values())
+        counts = [found for formula in formulas for found in quantifiers(formula) if isinstance(found, Count)]
+        domains = {found.enum for formula in formulas for found in quantifiers(formula)}
+        cuts: dict[str, int] = {}
+        for name in self.constants:
+            bounding = [found for found in counts if found.bound == name]
+            sizes = [self.values_of(found.enum) for found in bounding]
+            if not bounding or reads[name] != len(bounding) or name in domains or any(size is None for size in sizes):
+                continue
+            cuts[name] = max(len(size) for size in sizes if size is not None) + 1
+        return cuts
 
     def maximum(self, machine: Machine, counter: str) -> int:
         constant = self.constants.get(machine.counter_bounds.get(counter, ""))

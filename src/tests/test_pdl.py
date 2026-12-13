@@ -4428,6 +4428,20 @@ class CountTest(unittest.TestCase):
         self.assertIn("not with another count", self.blocking(SLOTS + compared)[0][1])
         self.assertEqual([kind for kind, _ in self.blocking(SLOTS.replace("actor Worker", "term count\nactor Worker"))], ["SYNTAX"])
 
+    def test_a_wide_constant_that_only_counts_read_is_checked_up_to_one_past_the_count(self):
+        wide = SLOTS.replace("const slots : 1..2", "const slots : 1..1000")
+        self.assertEqual(self.blocking(wide), [])
+        self.assertIn("slots=1", self.blocking(wide + BYPASS)[0][1])
+
+        def values(text: str) -> list[str]:
+            expanded, _ = expand(parse_module(text))
+            return next(variable.values for variable in expanded.variables if variable.name == "slots")
+
+        self.assertEqual(values(wide), ["1", "2", "3", "4"])
+        self.assertEqual(values(wide.replace("1..1000", "7..1000")), ["7"])
+        self.assertEqual(len(values(wide + "run r: Analysis = Queued & slots = 500 -> Claim -> Analysis = Running\n")), 1000)
+        self.assertEqual(len(values(wide + "inv some_slot: some n in slots: n = 2\n")), 1000)
+
     def test_a_count_is_written_back_and_rendered(self):
         module = parse_module(SLOTS)
         text = to_text(module)
