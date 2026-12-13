@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from collections import Counter
@@ -29,6 +30,7 @@ from pdl.ground import expand
 from pdl.model import TIME_ACTOR
 from pdl.narrate import narrate, narrate_refusal
 from pdl.prose import Names
+from pdl.diff import compare_trees
 from pdl.scenarios import generate
 from pdl.project import beside, compare, load
 from pdl.render import render, render_design
@@ -4672,6 +4674,89 @@ class ScenarioTest(unittest.TestCase):
                 main(["scenarios", str(path), "--format", "json"])
             record = json.loads(output.getvalue())[0]
             self.assertEqual((record["module"], len(record["scenarios"]), record["scenarios"][-1]["run"]), ("m", 4, None))
+
+
+STORED = RACING.replace('    Booking.Cancelled "취소됨"\n', '    Booking.Cancelled "취소됨" stored "CANCELLED"\n    Booking.Confirmed stored "CONFIRMED"\n')
+
+
+class DiffTest(unittest.TestCase):
+    def compare(self, old: str, new: str) -> list:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "old").mkdir()
+            (root / "new").mkdir()
+            (root / "old" / "m.pdl").write_text(old, encoding="utf-8")
+            (root / "new" / "m.pdl").write_text(new, encoding="utf-8")
+            return compare_trees([root / "old"], [root / "new"])
+
+    def test_an_unchanged_module_is_left_out(self):
+        self.assertEqual(self.compare(STORED, STORED), [])
+
+    def test_a_changed_entity_names_its_added_and_removed_fields(self):
+        old = "module m\nOrder key (id) passive { id: Text, memo: Text }\n"
+        new = "module m\nOrder key (id) passive { id: Text, paid: Text }\n"
+        (item,) = self.compare(old, new)
+        self.assertEqual([c.detail for c in item.definitions], ["fields added: paid; fields removed: memo"])
+
+    def test_a_removed_state_changes_definitions_reach_outcomes_and_stored_texts(self):
+        new = (
+            STORED.replace("{Requested, Confirmed, Cancelled}", "{Requested, Cancelled}")
+            .replace("    Booking = Requested => Booking' = Confirmed\n", "    Booking = Requested => reject\n")
+            .replace("Booking = Requested | Booking = Confirmed =>", "Booking = Requested =>")
+            .replace('    Booking.Confirmed stored "CONFIRMED"\n', "")
+            .replace('stored "CANCELLED"', 'stored "CANCELED"')
+        )
+        (item,) = self.compare(STORED, new)
+        self.assertEqual(
+            [(c.name, c.change, c.detail) for c in item.definitions], [("Booking", "changed", "states removed: Confirmed; the stored texts differ")]
+        )
+        self.assertEqual([(r.machine, r.added, r.removed) for r in item.reachable or []], [("Booking", [], ["Confirmed"])])
+        changed = [(o.machine, o.state, o.event, o.old, o.new) for o in item.outcomes]
+        old, new = ["always => Confirmed", "otherwise => reject"], ["always => reject", "otherwise => reject"]
+        self.assertIn(("Booking", "Requested", "Confirm", old, new), changed)
+        self.assertEqual(
+            [(i.name, i.value, i.old, i.new) for i in item.incompatible],
+            [("Booking", "Cancelled", "CANCELLED", "CANCELED"), ("Booking", "Confirmed", "CONFIRMED", "")],
+        )
+        self.assertEqual([f["kind"] for f in item.resolved_findings], ["RACE"])
+
+    def test_a_new_hole_and_a_lower_level_are_reported(self):
+        new = STORED.replace("    else reject\n}\nBooking.Cancel", "}\nBooking.Cancel", 1)
+        (item,) = self.compare(STORED, new)
+        self.assertEqual(item.levels, ("confirmed", "poc"))
+        self.assertEqual([f["kind"] for f in item.added_findings], ["UNHANDLED"])
+
+    def test_a_removed_module_takes_every_stored_text_with_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "m.pdl").write_text(STORED, encoding="utf-8")
+            (root / "empty").mkdir()
+            (item,) = compare_trees([root / "m.pdl"], [root / "empty"])
+        self.assertEqual((item.status, len(item.incompatible)), ("removed", 2))
+
+    def test_base_reads_a_revision_without_changing_the_repository(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plans = root / "plans"
+            plans.mkdir()
+            (plans / "m.pdl").write_text(STORED, encoding="utf-8")
+            git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run([*git, "add", "."], check=True)
+            subprocess.run([*git, "commit", "-q", "-m", "plan"], check=True)
+            (plans / "m.pdl").write_text(STORED.replace('stored "CANCELLED"', 'stored "CANCELED"'), encoding="utf-8")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(main(["diff", str(plans), "--base", "HEAD"]), 0)
+            status = subprocess.run(["git", "-C", str(root), "status", "--porcelain"], capture_output=True, text=True).stdout
+        self.assertIn("  INCOMPATIBLE Booking.Cancelled stored as CANCELLED is stored as CANCELED\n", output.getvalue())
+        self.assertEqual(status, " M plans/m.pdl\n")
+
+    def test_diff_needs_two_paths_or_a_base(self):
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error):
+            self.assertEqual(main(["diff", "a.pdl"]), 1)
+        self.assertIn("diff needs an old and a new path", error.getvalue())
 
 
 NEVER_GLARE = "prop never_glare: always all p in OcrReportPhoto: p.cause != Glare\n"

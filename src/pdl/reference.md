@@ -554,6 +554,18 @@ A plan splits into modules that the compiler builds one at a time, and `pdl cons
 
 `pdl consistency` also reads the design files of the plan. A screen that two design files define, or that shares its name with a definition of a module, is a conflict.
 
+## Comparing versions
+
+`pdl diff <old> <new>` compares two versions of a plan, and `pdl diff <paths> --base <revision>` compares the paths with the plan files of a git revision, which it reads into a temporary directory without changing the repository. Modules and design files are paired by name, a pair whose files and imported files are unchanged is left out, and each changed module reports:
+
+- The level that each version reaches and the findings that the new version adds or resolves, paired by their keys.
+- The definitions that the module itself declares and the new version adds, removes, or changes, with the values, states, events, or fields that a change adds or removes.
+- The states of each machine that the new version newly reaches or no longer reaches. A module whose states pass the enumeration limit in either version is reported without this comparison.
+- The outcome of each state and event of a machine and of each event without a machine that changes, written as its guards and its next state or handling.
+- Each incompatible stored text: a value or state whose stored text the new version changes, drops, or removes with the value or the module. Existing data can hold the old text, so each one needs a migration of that data. A new value or a new stored text is compatible.
+
+`--format json` prints the same changes, and the command fails only when a file cannot be read or parsed.
+
 ## Test scenarios
 
 `pdl scenarios` writes event sequences for testing an implementation of each module:

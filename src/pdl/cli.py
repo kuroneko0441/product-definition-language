@@ -3,11 +3,13 @@
 import argparse
 import json
 import sys
+import tempfile
 from dataclasses import asdict
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from .checks import DEFAULT_LEVEL, LEVELS, Finding, achieved, compile_text
+from .diff import ModuleDiff, Unreadable, checkout, compare_trees
 from .model import Design, Module
 from .narrate import narrate, narrate_outcome, narrate_refusal
 from .scenarios import Scenario, generate
@@ -155,6 +157,62 @@ def list_scenarios(paths: list[Path], options: argparse.Namespace) -> bool:
     return clean
 
 
+def print_diff(item: ModuleDiff) -> None:
+    if item.status != "changed":
+        print(f"{item.module}: {item.status}")
+        for gone in item.incompatible:
+            print(f"  INCOMPATIBLE {gone.name}.{gone.value} stored as {gone.old} is removed")
+        return
+    old, new = (level or "no level" for level in item.levels)
+    if item.levels == ("", "") and not item.added_findings and not item.resolved_findings:
+        print(f"{item.module}: changed")
+    else:
+        print(f"{item.module}: reaches {new}" if old == new else f"{item.module}: reaches {old} -> {new}")
+    for finding in item.added_findings:
+        print(f"  + {finding['kind']} {finding['message']}")
+    for finding in item.resolved_findings:
+        print(f"  - {finding['kind']} {finding['message']}")
+    for change in item.definitions:
+        print(f"  {change.change} {change.category} {change.name}" + (f": {change.detail}" if change.detail else ""))
+    if item.reachable is None:
+        print("  reachable states not compared, because the states pass the enumeration limit")
+    for reach in item.reachable or []:
+        parts = [f"now reaches {', '.join(reach.added)}"] if reach.added else []
+        parts += [f"no longer reaches {', '.join(reach.removed)}"] if reach.removed else []
+        print(f"  {reach.machine}: {'; '.join(parts)}")
+    for outcome in item.outcomes:
+        where = f"{outcome.machine} = {outcome.state} on {outcome.event}" if outcome.machine else outcome.event
+        print(f"  {where}: {' | '.join(outcome.old) or 'nothing'} -> {' | '.join(outcome.new) or 'nothing'}")
+    for change in item.incompatible:
+        result = f"is stored as {change.new}" if change.new else "is removed"
+        print(f"  INCOMPATIBLE {change.name}.{change.value} stored as {change.old} {result}")
+
+
+def compare_versions(options: argparse.Namespace) -> bool:
+    paths: list[Path] = options.paths
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            if options.base:
+                old_paths = [checkout(path, options.base, Path(directory)) for path in paths]
+                new_paths = paths
+            elif len(paths) == 2:
+                old_paths, new_paths = [paths[0]], [paths[1]]
+            else:
+                print("diff needs an old and a new path, or paths with --base", file=sys.stderr)
+                return False
+            changes = compare_trees(old_paths, new_paths)
+    except Unreadable as error:
+        print(error, file=sys.stderr)
+        return False
+    if options.format == "json":
+        print(json.dumps([{**asdict(item), "levels": list(item.levels)} for item in changes], ensure_ascii=False, indent=2))
+    else:
+        for item in changes:
+            print_diff(item)
+        print(f"{len(changes)} modules changed, {sum(len(item.incompatible) for item in changes)} stored texts incompatible")
+    return True
+
+
 def release() -> str:
     try:
         return version("plan-definition-language")
@@ -164,13 +222,14 @@ def release() -> str:
 
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="pdl")
-    parser.add_argument("command", choices=["build", "check", "consistency", "scenarios", "reference"])
+    parser.add_argument("command", choices=["build", "check", "consistency", "scenarios", "diff", "reference"])
     parser.add_argument("paths", nargs="*", type=Path)
     parser.add_argument("--output", type=Path, default=Path("build"))
     parser.add_argument("--language", choices=["ko", "en"], default="ko")
     parser.add_argument("--draft", action="store_true")
     parser.add_argument("--format", choices=["text", "json"], default="text")
     parser.add_argument("--require", choices=LEVELS, default=DEFAULT_LEVEL)
+    parser.add_argument("--base", help="the git revision that diff compares the paths with")
     parser.add_argument("--version", action="version", version=f"pdl {release()}")
     options = parser.parse_args(arguments)
     if options.command == "reference":
@@ -182,6 +241,8 @@ def main(arguments: list[str] | None = None) -> int:
         return 0 if check_consistency(options.paths) else 1
     if options.command == "scenarios":
         return 0 if list_scenarios(options.paths, options) else 1
+    if options.command == "diff":
+        return 0 if compare_versions(options) else 1
     records: list[dict] = []
     results = [process(path, options, records) for path in expand(options.paths)]
     if options.format == "json":
