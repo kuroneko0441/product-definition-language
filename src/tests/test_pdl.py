@@ -3162,8 +3162,30 @@ class ImportedMachineTest(unittest.TestCase):
     def test_a_named_condition_of_an_imported_guard_is_expanded_where_it_is_declared(self):
         labels = LABELS.replace("Label.Review @", "pred open(): Label = Pending\nLabel.Review @").replace("Label = Pending =>", "open() =>")
         self.assertEqual(self.findings(AUDIT, labels=labels), [])
-        with self.assertRaises(PdlSyntaxError):
-            self.parse(AUDIT + "prop p: always open() | Label = Reviewed\n")
+
+    def test_an_imported_named_condition_reads_the_imported_machine(self):
+        labels = LABELS.replace("Label.Review @", "pred open(): Label = Pending\nfun label(): Label\nLabel.Review @")
+        uses = AUDIT + "prop p: always open() | label() = Reviewed\n"
+        self.assertEqual(self.findings(uses, labels=labels), [])
+        plain = self.parse(AUDIT + "prop p: always Label = Pending | Label = Reviewed\n", labels=labels)
+        self.assertEqual(self.parse(uses, labels=labels).assertions, plain.assertions)
+        broken = self.findings(AUDIT + "prop p: always open()\n", labels=labels)
+        self.assertEqual([kind for kind, *_ in broken], ["ASSERTION_FAILED"])
+
+    def test_a_named_condition_travels_through_an_import_of_an_import(self):
+        labels = LABELS.replace("Label.Review @", "pred open(): Label = Pending\nLabel.Review @")
+        (self.root / "middle.pdl").write_text('module middle\nimport "labels.pdl"\n', encoding="utf-8")
+        uses = AUDIT.replace('import "labels.pdl"', 'import "middle.pdl"') + "prop p: always open() | Label = Reviewed\n"
+        self.assertEqual(self.findings(uses, labels=labels), [])
+
+    def test_an_imported_named_condition_keeps_its_name_and_its_lines(self):
+        labels = LABELS.replace("Label.Review @", "pred open(): Label = Pending\nLabel.Review @")
+        clash = self.findings(AUDIT + "pred open(): Audit = Open\n", labels=labels)
+        self.assertEqual([kind for kind, _ in clash], ["DUPLICATE"])
+        typo = LABELS.replace("Label.Review @", "pred open(): Label = = Pending\nLabel.Review @")
+        with self.assertRaises(PdlSyntaxError) as raised:
+            self.parse(AUDIT + "prop p: always open() | Label = Reviewed\n", labels=typo)
+        self.assertEqual((raised.exception.path, raised.exception.line), ((self.root / "labels.pdl").resolve(), 5))
 
     def test_a_file_imported_through_two_paths_brings_its_machine_once(self):
         (self.root / "labels.pdl").write_text(LABELS, encoding="utf-8")

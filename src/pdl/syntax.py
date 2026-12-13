@@ -75,6 +75,7 @@ UNKNOWN_ATTRIBUTES = ("label", "source", "provisional", "verified", "open")
 UNKNOWN_FLAGS = ("verified", "open")
 IMPORTED_KINDS = (
     "enum", "entity", "term", "actor", "action", "external", "permission", "unknown", "machine", "counter", "const", "assume", "event",
+    "pred", "fun",
 )
 LABELED = (TermDefinition, EnumDefinition, EntityDefinition, Declaration, Machine, Constant, Derivation, Screen, Request)
 OUTCOMES = ("reject", "ignore", "accept")
@@ -192,8 +193,24 @@ def source_states(condition: Formula, machine: Machine) -> list[str] | None:
     return None
 
 
+class Shorthand(NamedTuple):
+    kind: str
+    position: int
+    tokens: list[Token]
+
+
+def local_shorthands(tokens: list[Token]) -> dict[str, Shorthand]:
+    """Returns the pred and fun definitions of a file by name, each with the position of its parameter list."""
+    found: dict[str, Shorthand] = {}
+    for position, token in enumerate(tokens[:-2]):
+        named = tokens[position + 1].kind == "word" and tokens[position + 2].value == "("
+        if token.kind == "word" and token.value in ("pred", "fun") and named:
+            found.setdefault(tokens[position + 1].value, Shorthand(token.value, position + 2, tokens))
+    return found
+
+
 class Parser:
-    def __init__(self, tokens: list[Token]):
+    def __init__(self, tokens: list[Token], imported: dict[str, Shorthand] | None = None):
         self.tokens = tokens
         self.index = 0
         self.temporal = False
@@ -206,11 +223,7 @@ class Parser:
         self.defaults: dict[str, Clause] = {}
         self.default_handlings: dict[str, list[Handling]] = {}
         self.named_texts: dict[str, int] = {}
-        self.shorthands: dict[str, tuple[str, int]] = {}
-        for position, token in enumerate(tokens[:-2]):
-            named = tokens[position + 1].kind == "word" and tokens[position + 2].value == "("
-            if token.kind == "word" and token.value in ("pred", "fun") and named:
-                self.shorthands.setdefault(tokens[position + 1].value, (token.value, position + 2))
+        self.shorthands = {**(imported or {}), **local_shorthands(tokens)}
         self.arguments: dict[str, str] = {}
         self.expanding: list[str] = []
         self.declared: set[str] = set()
@@ -294,7 +307,7 @@ class Parser:
 
     def apply(self, name: str, kind: str, body: Callable[[], Parsed]) -> Parsed:
         line = self.expect("(").line
-        found, position = self.shorthands[name]
+        found, position, tokens = self.shorthands[name]
         if found != kind:
             raise PdlSyntaxError(line, f"{name} is a {found}, which cannot stand in the place of a {kind}")
         if name in self.expanding:
@@ -303,8 +316,8 @@ class Parser:
         while self.accept(","):
             values.append(self.path())
         self.expect(")")
-        saved = (self.index, self.arguments, self.temporal)
-        self.index = position
+        saved = (self.tokens, self.index, self.arguments, self.temporal)
+        self.tokens, self.index = tokens, position
         names = self.parameters()
         if len(names) != len(values):
             raise PdlSyntaxError(line, f"{name} takes {len(names)} arguments but is given {len(values)}")
@@ -313,7 +326,7 @@ class Parser:
         self.expanding.append(name)
         expanded = body()
         self.expanding.pop()
-        self.index, self.arguments, self.temporal = saved
+        self.tokens, self.index, self.arguments, self.temporal = saved
         return expanded
 
     def path(self) -> str:
@@ -364,7 +377,7 @@ class Parser:
             formula = self.implication()
             self.expect(")")
             return formula
-        if token is not None and self.shorthands.get(token.value, ("", 0))[0] == "pred" and self.at("(", 1):
+        if token is not None and token.value in self.shorthands and self.shorthands[token.value].kind == "pred" and self.at("(", 1):
             return self.apply(self.word(), "pred", self.implication)
         if self.at_count():
             counted = self.count()
@@ -1259,30 +1272,67 @@ class Parser:
             raise PdlSyntaxError(entry.line, f"text names {'.'.join(key)}, which is not defined")
 
 
-def merge_imports(
-    module: Module, source: Path | None, merged: set[Path], stack: list[Path], sources: list[tuple[int, Path]]
-) -> None:
-    for line, relative in module.imports:
+def import_statements(tokens: list[Token]) -> list[tuple[int, str]]:
+    return [
+        (token.line, following.value)
+        for token, following in zip(tokens, tokens[1:])
+        if token.kind == "word" and token.value == "import" and following.kind == "string"
+    ]
+
+
+class ImportedFiles(NamedTuple):
+    tokens: dict[Path, list[Token]]
+    edges: dict[Path | None, list[Path]]
+    sources: list[tuple[int, Path]]
+
+    def shorthands(self, source: Path | None) -> dict[str, Shorthand]:
+        """Returns the definitions of every file that the source imports, directly or through another import."""
+        found: dict[str, Shorthand] = {}
+        seen: set[Path] = set()
+        pending = list(self.edges.get(source, []))
+        while pending:
+            target = pending.pop(0)
+            if target in seen or target == source:
+                continue
+            seen.add(target)
+            for name, shorthand in local_shorthands(self.tokens[target]).items():
+                found.setdefault(name, shorthand)
+            pending += self.edges.get(target, [])
+        return found
+
+
+def load_imports(tokens: list[Token], source: Path | None, stack: list[Path | None], files: ImportedFiles) -> None:
+    for line, relative in import_statements(tokens):
         if source is None:
             raise PdlSyntaxError(line, "an import needs the path of the importing file")
         target = (source.parent / relative).resolve()
         if target in stack:
             raise PdlSyntaxError(line, f"import cycle through {relative}")
-        if target in merged:
+        files.edges.setdefault(source.resolve(), []).append(target)
+        if target in files.tokens:
             continue
         if not target.is_file():
             raise PdlSyntaxError(line, f"imported file {relative} does not exist")
         # Each imported file numbers its lines from its own offset, which no file reaches with its own lines.
-        offset = 1_000_000 * (len(sources) + 1)
-        sources.append((offset, target))
+        offset = 1_000_000 * (len(files.sources) + 1)
+        files.sources.append((offset, target))
         try:
             text = target.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as error:
             raise PdlSyntaxError(line, f"imported file {relative} cannot be read: {error}") from None
-        parser = Parser(tokenize(text, offset))
+        files.tokens[target] = tokenize(text, offset)
+        load_imports(files.tokens[target], target, [*stack, target], files)
+
+
+def merge_imports(module: Module, source: Path, merged: set[Path], files: ImportedFiles) -> None:
+    for _, relative in module.imports:
+        target = (source.parent / relative).resolve()
+        if target in merged:
+            continue
+        parser = Parser(files.tokens[target], files.shorthands(target))
         imported = parser.module()
         merged.add(target)
-        merge_imports(imported, target, merged, [*stack, target], sources)
+        merge_imports(imported, target, merged, files)
         if imported.imports:
             parser.refuse_foreign(imported)
             parser.place_texts(imported)
@@ -1304,12 +1354,29 @@ def merge_imports(
 
 
 def parse_module(text: str, source: Path | None = None) -> Module:
-    parser = Parser(tokenize(text))
-    module = parser.module()
+    tokens = tokenize(text)
+    resolved = source.resolve() if source is not None else None
+    files = ImportedFiles({}, {}, [])
+    located = Module(name="", sources=files.sources)
+    try:
+        load_imports(tokens, source, [resolved], files)
+    except PdlSyntaxError as error:
+        path, line = located.locate(error.line)
+        raise PdlSyntaxError(line, error.message, path or source) from None
+    parser = Parser(tokens, files.shorthands(resolved))
+    try:
+        module = parser.module()
+    except PdlSyntaxError as error:
+        # A use of an imported definition reads the tokens of the file that declares it, so the error belongs to that file.
+        path, line = located.locate(error.line)
+        if path is None:
+            raise
+        raise PdlSyntaxError(line, error.message, path) from None
+    module.sources = files.sources
     if module.imports:
-        resolved = source.resolve() if source is not None else None
+        assert source is not None and resolved is not None
         try:
-            merge_imports(module, source, {resolved} if resolved else set(), [resolved] if resolved else [], module.sources)
+            merge_imports(module, source, {resolved}, files)
             parser.refuse_foreign(module)
             parser.place_texts(module)
             parser.place_runs(module)

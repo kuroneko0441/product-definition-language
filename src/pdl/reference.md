@@ -62,7 +62,7 @@ const limit : 1..5 assuming limit_decided
 
 The declarations mean:
 
-- `import` merges the enums, entities, terms, declarations, unknowns, constants, scopes, machines, events without a machine, and `assume` statements of another file, resolved relative to the importing file. A cycle, a missing file, or a file that is not readable UTF-8 text is a syntax error.
+- `import` merges the enums, entities, terms, declarations, unknowns, constants, scopes, machines, events without a machine, named conditions and paths, and `assume` statements of another file, resolved relative to the importing file. A cycle, a missing file, or a file that is not readable UTF-8 text is a syntax error.
 - `term` names a concept that the plan uses without modeling it.
 - `<Name> : {…}` declares an enum, which is a closed set of at least one value and a variable that holds one of them.
 - `<Name> { … }` declares an entity with typed fields, an optional `key`, and a `passive` flag. The flag takes the entity out of the permission rules, so the coverage check does not require a rule for it.
@@ -357,7 +357,7 @@ The rules are:
 - A parameter has no type. The checker reports a wrong use through the formula that the use stands for.
 - A definition cannot use itself, directly or through another definition.
 - A quantifier inside a definition cannot bind a name that a use passes in.
-- `import` does not carry a definition into another file.
+- `import` carries a definition into the importing file and into every file that imports that one, so a module states a condition such as an authenticated session once and other modules use it by name. A definition that the importing module declares again under the same name is a `DUPLICATE`, and an error inside the body of an imported definition is reported at the line of the file that declares it.
 - The body of a `pred` cannot hold `can` or `eventually`.
 
 ## Runs
