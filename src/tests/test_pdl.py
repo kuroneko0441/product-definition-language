@@ -4611,6 +4611,16 @@ class RaceTest(unittest.TestCase):
             " 직원의 '예약 확정' 다음 고객의 '예약 취소' 순서이면 예약이 '취소됨'인 상태가 된다.",
         )
 
+    def test_an_order_that_returns_to_the_start_changes_nothing(self):
+        text = (
+            "module m\nactor Editor\nactor Operator\nCache : {Current, Stale} init Current cyclic\n"
+            "Cache.Edit @Editor {\n    Cache = Current => Cache' = Stale\n    else reject\n}\n"
+            "Cache.Restart @Operator {\n    Cache = Current | Cache = Stale => Cache' = Current\n}\n"
+        )
+        (finding,) = check(parse_module(text))
+        self.assertIn("Cache: Edit then Cache: Restart changes nothing", finding.message)
+        self.assertNotIn("any condition", finding.message)
+
     def test_events_of_one_actor_do_not_race(self):
         same = RACING.replace("Booking.Confirm @Staff", "Booking.Confirm @Customer")
         self.assertEqual(check(parse_module(same)), [])

@@ -1953,7 +1953,10 @@ def race_finding(system: System, config: tuple, first: Move, second: Move) -> Fi
         end = min(ends) if ends else None
         outcome = None if end is None else changed(system, config, end)
         orders.append(Order([system.step(move), system.step(then)], outcome))
-        result = f"ends with {describe(outcome)}" if outcome is not None else "refuses the second"
+        if outcome is None:
+            result = "refuses the second"
+        else:
+            result = f"ends with {describe(outcome)}" if outcome else "changes nothing"
         texts.append(f"{system.actions[move.action].label} then {system.actions[then.action].label} {result}")
     where = "at the start" if system.seen[config] is None else f"after: {system.path(config)}"
     witness = Witness(system.assignment(config), system.labels(config), system.route(config), orders)
