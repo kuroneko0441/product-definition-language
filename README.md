@@ -6,10 +6,11 @@ The compiler reports the holes in a module, such as a state with no way out or a
 ## Installation
 
 ```sh
-uv tool install git+ssh://git@github.com/kuroneko0441/plan-definition-language
+uv tool install git+ssh://git@github.com/kuroneko0441/plan-definition-language          # the latest commit
+uv tool install git+ssh://git@github.com/kuroneko0441/plan-definition-language@v0.9.0   # the release v0.9.0
 ```
 
-Append `@v0.9.0` to the URL to install a release. [CHANGELOG.md](CHANGELOG.md) lists the changes of each release.
+[CHANGELOG.md](CHANGELOG.md) lists the changes of each release.
 
 ## Usage
 
