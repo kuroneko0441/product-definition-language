@@ -1924,13 +1924,17 @@ def enumerated(module: Module, index: Index) -> System | None:
     return fresh.system
 
 
-def event_key(system: System, move: Move) -> tuple[str, str, tuple[tuple[str, str], ...]]:
-    action = system.actions[move.action]
-    return action.machine, action.origin.event, move.chosen
+def same_request(system: System, move: Move, reference: Move) -> bool:
+    """Tells whether a move applies the event of another with the same values, comparing only the values that both clauses read."""
+    action, wanted = system.actions[move.action], system.actions[reference.action]
+    if (action.machine, action.origin.event) != (wanted.machine, wanted.origin.event):
+        return False
+    chosen, given = dict(move.chosen), dict(reference.chosen)
+    return all(chosen[name] == given[name] for name in chosen.keys() & given.keys())
 
 
-def outcomes(system: System, config: tuple, key: tuple) -> set[tuple]:
-    return {move.successor for move in system.moves.get(config, ()) if event_key(system, move) == key}
+def outcomes(system: System, config: tuple, reference: Move) -> set[tuple]:
+    return {move.successor for move in system.moves.get(config, ()) if same_request(system, move, reference)}
 
 
 def changed(system: System, before: tuple, after: tuple) -> dict[str, str]:
@@ -1942,8 +1946,8 @@ def race_finding(system: System, config: tuple, first: Move, second: Move) -> Fi
     one, other = system.actions[first.action], system.actions[second.action]
     if not one.origin.actors or not other.origin.actors or set(one.origin.actors) == set(other.origin.actors):
         return None
-    after_one = outcomes(system, first.successor, event_key(system, second))
-    after_other = outcomes(system, second.successor, event_key(system, first))
+    after_one = outcomes(system, first.successor, second)
+    after_other = outcomes(system, second.successor, first)
     # An event that reads a value which changes freely has several outcomes, so two orders agree when they share one.
     if after_one & after_other:
         return None

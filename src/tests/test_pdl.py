@@ -4621,6 +4621,21 @@ class RaceTest(unittest.TestCase):
         self.assertIn("Cache: Edit then Cache: Restart changes nothing", finding.message)
         self.assertNotIn("any condition", finding.message)
 
+    def test_a_second_event_whose_clause_reads_fewer_values_is_still_applied(self):
+        text = (
+            "module m\nactor Editor\nactor Worker\nHeartbeat : {Fresh, Stale}\nMemory : {Forgotten, Remembered}\n"
+            "Stop : {Open, Requested} init Open final {Open, Requested}\n"
+            "Stop.Request @Editor {\n    Stop = Open & Run = Running => Stop' = Requested\n    else reject\n}\n"
+            "Run : {Absent, Running, Cancelled} init Absent final {Cancelled}\n"
+            "Run.Start @Editor {\n    Run = Absent => Run' = Running\n    else reject\n}\n"
+            "Run.Recover @Worker {\n    Run = Running & Heartbeat = Stale & Stop = Requested => Run' = Cancelled\n"
+            "    Run = Running & Heartbeat = Stale & Stop = Open & Memory = Remembered => Run' = Running\n    else ignore\n}\n"
+        )
+        (finding,) = check(parse_module(text))
+        assert finding.witness is not None
+        self.assertEqual([order.outcome for order in finding.witness.orders], [{"Stop": "Requested"}, {"Run": "Cancelled", "Stop": "Requested"}])
+        self.assertNotIn("refuses", finding.message)
+
     def test_events_of_one_actor_do_not_race(self):
         same = RACING.replace("Booking.Confirm @Staff", "Booking.Confirm @Customer")
         self.assertEqual(check(parse_module(same)), [])
