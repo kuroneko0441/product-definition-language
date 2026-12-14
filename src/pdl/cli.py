@@ -100,17 +100,17 @@ def expand(paths: list[Path]) -> list[Path]:
 
 
 def check_consistency(paths: list[Path]) -> bool:
-    plan = load(expand(paths))
-    for error in plan.errors:
+    definition = load(expand(paths))
+    for error in definition.errors:
         print(f"{error.path}:{error.line}: HOLE SYNTAX {error.message}")
-    for path, error in plan.unreadable:
+    for path, error in definition.unreadable:
         print(f"{path}: cannot read the file: {error}", file=sys.stderr)
-    clean = not plan.errors and not plan.unreadable
-    findings = compare(plan.modules, plan.designs)
+    clean = not definition.errors and not definition.unreadable
+    findings = compare(definition.modules, definition.designs)
     for finding in findings:
         label = "HOLE" if finding.blocking else "NOTE"
         print(f"{finding.path}:{finding.line}: {label} {finding.kind} {finding.message}")
-    counted = f"{len(plan.modules)} modules" + (f" and {len(plan.designs)} design files" if plan.designs else "")
+    counted = f"{len(definition.modules)} modules" + (f" and {len(definition.designs)} design files" if definition.designs else "")
     print(f"{counted} compared, {sum(1 for f in findings if f.blocking)} inconsistencies")
     return clean and not any(finding.blocking for finding in findings)
 
@@ -140,13 +140,13 @@ def list_scenarios(paths: list[Path], options: argparse.Namespace) -> bool:
             continue
         if not isinstance(module, Module):
             continue
-        plan = generate(module)
+        generated = generate(module)
         names = Names(module, options.language)
-        scenarios = [scenario_record(scenario, names, options.language) for scenario in plan.scenarios]
-        records.append({"path": str(path), "module": module.name, "enumerated": plan.enumerated, "scenarios": scenarios})
+        scenarios = [scenario_record(scenario, names, options.language) for scenario in generated.scenarios]
+        records.append({"path": str(path), "module": module.name, "enumerated": generated.enumerated, "scenarios": scenarios})
         if options.format == "json":
             continue
-        if not plan.enumerated:
+        if not generated.enumerated:
             print(f"{module.name}: the states pass the enumeration limit, so no scenario was generated")
             continue
         print(f"{module.name}: {len(scenarios)} scenarios")
@@ -216,15 +216,15 @@ def compare_versions(options: argparse.Namespace) -> bool:
 
 
 def export_stored(options: argparse.Namespace) -> bool:
-    plan = load(expand(options.paths))
-    for error in plan.errors:
+    definition = load(expand(options.paths))
+    for error in definition.errors:
         print(f"{error.path}:{error.line}: HOLE SYNTAX {error.message}")
-    for path, error in plan.unreadable:
+    for path, error in definition.unreadable:
         print(f"{path}: cannot read the file: {error}", file=sys.stderr)
-    result = snapshot(plan.modules)
+    result = snapshot(definition.modules)
     for conflict in result.conflicts:
         print(conflict)
-    if plan.errors or plan.unreadable or result.conflicts:
+    if definition.errors or definition.unreadable or result.conflicts:
         return False
     text = json.dumps(result.record(), ensure_ascii=False, indent=2) + "\n"
     if options.check:
@@ -236,7 +236,7 @@ def export_stored(options: argparse.Namespace) -> bool:
         found = differences(expected, result.record())
         for line in found:
             print(line)
-        print(f"{options.check}: {'differs from the plan' if found else 'matches the plan'}")
+        print(f"{options.check}: {'differs from the product definition' if found else 'matches the product definition'}")
         return not found
     if options.output:
         options.output.write_text(text, encoding="utf-8")
@@ -248,7 +248,7 @@ def export_stored(options: argparse.Namespace) -> bool:
 
 def release() -> str:
     try:
-        return version("plan-definition-language")
+        return version("product-definition-language")
     except PackageNotFoundError:
         return "unknown, run from a source tree"
 
@@ -263,7 +263,7 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--format", choices=["text", "json"], default="text")
     parser.add_argument("--require", choices=LEVELS, default=DEFAULT_LEVEL)
     parser.add_argument("--base", help="the git revision that diff compares the paths with")
-    parser.add_argument("--check", type=Path, help="the snapshot that stored compares the plan with")
+    parser.add_argument("--check", type=Path, help="the snapshot that stored compares the product definition with")
     parser.add_argument("--version", action="version", version=f"pdl {release()}")
     options = parser.parse_args(arguments)
     if options.command == "reference":

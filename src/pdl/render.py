@@ -31,7 +31,7 @@ from .model import (
     Transition,
 )
 from .narrate import narrate
-from .project import Plan, union
+from .project import Definition, union
 from .syntax import conjuncts
 from .prose import (
     Names,
@@ -188,8 +188,8 @@ LABELS = {
         "basic_types": "Basic types are Text, Int, Decimal, Money, Bool, Timestamp, Duration, Day, Week, and Month.",
         "formulas": "Formulas",
         "draft": "Draft",
-        "draft_note": "This document is a draft with open holes. It is not a final plan until all holes below are resolved.",
-        "level": "Plan level",
+        "draft_note": "This document is a draft with open holes. It is not a final product definition until all holes below are resolved.",
+        "level": "Definition level",
         "derivations": "Status rules",
         "computed": "Computed values",
         "invariants": "Invariants",
@@ -836,10 +836,10 @@ def link_text(link: Link, merged: Module, names: Names, language: str) -> str:
     return f"{names.show(owner)}의 '{machine.event_labels.get(member) or member if machine else member}'"
 
 
-def render_design(design: Design, plan: Plan, findings: list[Finding], language: str = "ko", draft: bool = False) -> str:
-    """Render a design file, reading the names it links to from the other files of its plan."""
+def render_design(design: Design, definition: Definition, findings: list[Finding], language: str = "ko", draft: bool = False) -> str:
+    """Render a design file, reading the names it links to from the other files of its product definition."""
     labels = LABELS[language]
-    modules = [module for _, module in plan.modules]
+    modules = [module for _, module in definition.modules]
     merged = union(modules)
     names = Names(merged, language)
     lines = [f"# {design.label if language == 'ko' and design.label else design.name}", ""]

@@ -19,7 +19,7 @@ class Scenario:
 
 
 @dataclass
-class Plan:
+class ScenarioSet:
     module: str
     scenarios: list[Scenario]
     # False when the states pass the enumeration limit, so no scenario was generated.
@@ -66,7 +66,7 @@ Goal = tuple[str, str, int, str]
 
 
 def goal(system: System, move: Move) -> Goal:
-    """Names the clause of the plan and the state that a move applies it in, so the copies for instances, parameter values, and cases count once."""
+    """Names the clause of the module and the state that a move applies it in, so the copies for instances, parameter values, and cases count once."""
     action = system.actions[move.action]
     return action.machine.split(".")[-1], action.origin.event, action.origin.line, action.origin.source
 
@@ -111,7 +111,7 @@ def refused_step(machine: Machine, event: str) -> Step:
 
 
 def refusing(analysis: Analysis, system: System, index: Index) -> list[Scenario]:
-    """Shows each state and event of a machine that the plan refuses, at the first configuration that reaches it."""
+    """Shows each state and event of a machine that the module refuses, at the first configuration that reaches it."""
     seen: set[tuple[str, str, str]] = set()
     scenarios = []
     for config in system.seen:
@@ -140,9 +140,9 @@ def refusing(analysis: Analysis, system: System, index: Index) -> list[Scenario]
     return scenarios
 
 
-def generate(module: Module) -> Plan:
+def generate(module: Module) -> ScenarioSet:
     analysis = analyze(module)
     if analysis.system is None:
-        return Plan(module.name, [], enumerated=not analysis.limited)
+        return ScenarioSet(module.name, [], enumerated=not analysis.limited)
     system = analysis.system
-    return Plan(module.name, accepting(analysis, system) + refusing(analysis, system, analysis.index))
+    return ScenarioSet(module.name, accepting(analysis, system) + refusing(analysis, system, analysis.index))

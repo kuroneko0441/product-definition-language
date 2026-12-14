@@ -1,4 +1,4 @@
-"""Syntax tree for the plan definition language."""
+"""Syntax tree for the product definition language."""
 
 from dataclasses import dataclass, field
 from pathlib import Path

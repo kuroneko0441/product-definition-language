@@ -1,1 +1,1 @@
-"""Compiler that finds holes in plan definitions and renders hole-free modules."""
+"""Compiler that finds holes in product definitions and renders hole-free modules."""

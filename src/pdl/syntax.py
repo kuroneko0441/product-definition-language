@@ -1,4 +1,4 @@
-"""Tokenizer and parser for plan definition language source text."""
+"""Tokenizer and parser for product definition language source text."""
 
 import re
 from collections.abc import Callable

@@ -1,4 +1,4 @@
-"""Hole detection for plan definition language modules."""
+"""Hole detection for product definition language modules."""
 
 import operator
 from collections import deque
@@ -11,7 +11,7 @@ from typing import assert_never
 from .ground import chosen_variable, expand, quantifiers, terms
 from .kernel import Action, Assign, Increase, Update
 from .solver import Block, TransitionSystem, Undecided, conflicting_laws, find_world
-from .project import Plan, beside, referenced_unknowns, statement_assumptions, union, unverified
+from .project import Definition, beside, referenced_unknowns, statement_assumptions, union, unverified
 from .syntax import PdlSyntaxError, parse, source_states
 from .model import (
     TIME_ACTOR,
@@ -53,7 +53,7 @@ ORDERINGS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operat
 ENUMERATION_LIMIT = 20000
 SAMPLE_LIMIT = 6
 SYSTEM_LIMIT = 100000
-# Levels let a plan with open questions still show that its defined part is consistent and covers every case.
+# Levels let a product definition with open questions still show that its defined part is consistent and covers every case.
 LEVELS = ("poc", "logical", "usable", "confirmed")
 DEFAULT_LEVEL = "usable"
 KIND_LEVELS = {
@@ -443,11 +443,11 @@ def check_links(screen: DesignScreen, index: "Index", derived: set[str]) -> list
     return findings + check_assumptions(screen.assumes, index, screen.line, f"screen {screen.name}", (screen.name,))
 
 
-def check_design(design: Design, plan: Plan, require: str = DEFAULT_LEVEL) -> list[Finding]:
-    """Check a design file against the other files of its plan, which the plan argument holds."""
+def check_design(design: Design, definition: Definition, require: str = DEFAULT_LEVEL) -> list[Finding]:
+    """Check a design file against the other files of its product definition, which the definition argument holds."""
     findings = []
-    if design.name in {module.name for _, module in plan.modules} | {other.name for _, other in plan.designs}:
-        message = f"design {design.name} shares its name with another file of the plan"
+    if design.name in {module.name for _, module in definition.modules} | {other.name for _, other in definition.designs}:
+        message = f"design {design.name} shares its name with another file of the product definition"
         findings.append(Finding("DUPLICATE", message, 1, subject=(design.name,)))
     first: dict[str, int] = {}
     for screen in design.screens:
@@ -461,12 +461,12 @@ def check_design(design: Design, plan: Plan, require: str = DEFAULT_LEVEL) -> li
                 message = f"screen {screen.name} lists {link.path} twice"
                 findings.append(Finding("DUPLICATE", message, link.line, subject=(screen.name, link.path)))
             listed.add((link.kind, link.path))
-    broken = [error.path.name for error in plan.errors if error.path] + [path.name for path, _ in plan.unreadable]
+    broken = [error.path.name for error in definition.errors if error.path] + [path.name for path, _ in definition.unreadable]
     if broken:
-        message = f"the links are not checked, because {', '.join(broken)} beside this design cannot be read as a plan file"
+        message = f"the links are not checked, because {', '.join(broken)} beside this design cannot be read as a product definition file"
         findings.append(Finding("MISSING", message, 1, subject=(design.name,)))
     else:
-        merged = union([module for _, module in plan.modules])
+        merged = union([module for _, module in definition.modules])
         index = Index(merged)
         derived = {derivation.name for derivation in merged.derivations}
         for screen in design.screens:

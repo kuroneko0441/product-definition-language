@@ -490,14 +490,14 @@ class ExtensionTest(unittest.TestCase):
         bad = base + "permit X Do R assuming a, c\n"
         self.assertEqual(blocking_kinds(bad), Counter({"UNDEFINED": 1}))
 
-    def test_unreferenced_value_unknown_is_a_note_of_the_plan_and_not_a_hole(self):
+    def test_unreferenced_value_unknown_is_a_note_of_the_definition_and_not_a_hole(self):
         text = 'module m\nunknown value a { provisional "1" source "s" verified %s }'
         verified = parse_module(text % "yes")
         self.assertEqual(check(verified), [])
         findings = compare([(Path("m.pdl"), verified)])
         self.assertEqual(
             [(f.kind, f.blocking, f.key, f.message) for f in findings],
-            [("UNREFERENCED", False, "UNREFERENCED:a", "unknown a is not assumed by any statement, clause, or screen of the plan")],
+            [("UNREFERENCED", False, "UNREFERENCED:a", "unknown a is not assumed by any statement, clause, or screen of the product definition")],
         )
         unverified = parse_module(text % "no")
         self.assertEqual([(f.kind, f.message, f.level) for f in check(unverified)], [("UNVERIFIED", "a is provisional and unverified", "confirmed")])
@@ -1649,7 +1649,7 @@ class ConstantTest(unittest.TestCase):
     def failures(self, text: str) -> list[str]:
         return [f.message for f in check(parse_module(text)) if f.kind == "ASSERTION_FAILED"]
 
-    def test_a_plan_is_checked_for_every_value_of_a_constant(self):
+    def test_a_definition_is_checked_for_every_value_of_a_constant(self):
         self.assertEqual(blocking_kinds(LOGIN + "prop a: always Login = Locked => Tries = limit\n"), Counter())
         failures = self.failures(LOGIN + "prop a: always Tries >= 2 => Login = Locked\n")
         self.assertEqual(failures, ["assertion a fails after: Login: Fail -> Login: Fail with limit=2 (Login=Active, Tries=2, limit=2)"])
@@ -2298,7 +2298,7 @@ text {
 
 
 class DesignSyntaxTest(unittest.TestCase):
-    def test_a_design_file_links_each_screen_to_the_names_of_the_plan(self):
+    def test_a_design_file_links_each_screen_to_the_names_of_the_definition(self):
         design = syntax.parse(EDI_INPUT)
         self.assertIsInstance(design, Design)
         assert isinstance(design, Design)
@@ -2389,7 +2389,7 @@ COUNTER = (
 
 
 class DesignTest(unittest.TestCase):
-    def plan(self, folder: str, **files: str) -> Path:
+    def definition(self, folder: str, **files: str) -> Path:
         root = Path(folder)
         for name, text in files.items():
             (root / f"{name}.pdl").write_text(text, encoding="utf-8")
@@ -2397,12 +2397,12 @@ class DesignTest(unittest.TestCase):
 
     def findings(self, design: str, **files: str) -> list[tuple[str, str]]:
         with tempfile.TemporaryDirectory() as folder:
-            root = self.plan(folder, counter=design, **files)
+            root = self.definition(folder, counter=design, **files)
             _, findings = compile_text(design, root / "counter.pdl")
             self.assertTrue(all(finding.blocking and finding.level == "poc" for finding in findings))
             return [(finding.kind, finding.message) for finding in findings]
 
-    def test_a_screen_names_what_any_module_of_the_plan_defines(self):
+    def test_a_screen_names_what_any_module_of_the_definition_defines(self):
         self.assertEqual(self.findings(COUNTER, stock=STOCK, orders=ORDERS), [])
 
     def test_a_link_to_a_name_that_no_module_defines_is_a_hole(self):
@@ -2429,14 +2429,14 @@ class DesignTest(unittest.TestCase):
         )
         for other in (STOCK.replace("module stock", "module counter"), "design counter\n"):
             found = self.findings("design counter\n", stock=other)
-            self.assertEqual(found, [("DUPLICATE", "design counter shares its name with another file of the plan")])
+            self.assertEqual(found, [("DUPLICATE", "design counter shares its name with another file of the product definition")])
 
     def test_a_file_beside_the_design_that_cannot_be_read_leaves_the_links_unchecked(self):
         with tempfile.TemporaryDirectory() as folder:
-            root = self.plan(folder, counter=COUNTER, stock=STOCK, broken="module broken\nS : {A\n")
+            root = self.definition(folder, counter=COUNTER, stock=STOCK, broken="module broken\nS : {A\n")
             (root / "binary.pdl").write_bytes(b"\xff\xfe")
             _, findings = compile_text(COUNTER, root / "counter.pdl")
-            message = "the links are not checked, because broken.pdl, binary.pdl beside this design cannot be read as a plan file"
+            message = "the links are not checked, because broken.pdl, binary.pdl beside this design cannot be read as a product definition file"
             self.assertEqual([(finding.kind, finding.message) for finding in findings], [("MISSING", message)])
 
     def test_a_design_file_needs_its_path(self):
@@ -2447,15 +2447,15 @@ class DesignTest(unittest.TestCase):
 
     def test_a_design_file_changes_no_finding_of_a_module(self):
         with tempfile.TemporaryDirectory() as folder:
-            root = self.plan(folder, stock=STOCK, orders=ORDERS)
+            root = self.definition(folder, stock=STOCK, orders=ORDERS)
             alone = [compile_text(text, root / f"{name}.pdl")[1] for name, text in (("stock", STOCK), ("orders", ORDERS))]
-            self.plan(folder, counter=COUNTER)
+            self.definition(folder, counter=COUNTER)
             beside_design = [compile_text(text, root / f"{name}.pdl")[1] for name, text in (("stock", STOCK), ("orders", ORDERS))]
             self.assertEqual(alone, beside_design)
 
     def test_the_design_document_names_each_link_and_the_module_that_defines_it(self):
         with tempfile.TemporaryDirectory() as folder:
-            root = self.plan(folder, counter=COUNTER, stock=STOCK, orders=ORDERS)
+            root = self.definition(folder, counter=COUNTER, stock=STOCK, orders=ORDERS)
             design, findings = compile_text(COUNTER, root / "counter.pdl")
             assert isinstance(design, Design)
             korean = render_design(design, beside(root / "counter.pdl"), findings)
@@ -2474,9 +2474,9 @@ class DesignTest(unittest.TestCase):
             self.assertIn(row, english)
         self.assertIn("### Triggered events", english)
 
-    def test_the_command_line_builds_a_design_file_with_its_plan_or_alone(self):
+    def test_the_command_line_builds_a_design_file_with_its_definition_or_alone(self):
         with tempfile.TemporaryDirectory() as folder:
-            root = self.plan(folder, counter=COUNTER, stock=STOCK, orders=ORDERS)
+            root = self.definition(folder, counter=COUNTER, stock=STOCK, orders=ORDERS)
             output = root / "build"
             printed = io.StringIO()
             with contextlib.redirect_stdout(printed):
@@ -2543,17 +2543,17 @@ class PermissionTest(unittest.TestCase):
             kinds = [kind for kind, _ in self.findings(MEMBERSHIP.replace(old, new))]
             self.assertIn("UNDEFINED", kinds, new)
 
-    def test_a_permission_that_nothing_in_the_plan_requires_is_a_note(self):
+    def test_a_permission_that_nothing_in_the_definition_requires_is_a_note(self):
         unused = parse_module(MEMBERSHIP.replace(" @Read", ""))
         self.assertNotIn("UNREFERENCED", [f.kind for f in check(unused)])
         findings = compare([(Path("membership.pdl"), unused)])
         self.assertEqual(
             [(f.kind, f.blocking, f.line, f.message) for f in findings],
-            [("UNREFERENCED", False, 3, "permission Read is not required by any event, clause, or screen of the plan")],
+            [("UNREFERENCED", False, 3, "permission Read is not required by any event, clause, or screen of the product definition")],
         )
         self.assertEqual(compare([(Path("membership.pdl"), parse_module(MEMBERSHIP))]), [])
 
-    def test_a_use_in_any_file_of_the_plan_keeps_a_name_referenced(self):
+    def test_a_use_in_any_file_of_the_definition_keeps_a_name_referenced(self):
         declaring = parse_module(
             "module a\npermission View\nactor X\nE passive { f: Text }\n"
             'unknown value u { provisional "1" source "s" verified yes }\n'
@@ -2607,7 +2607,7 @@ class PermissionTest(unittest.TestCase):
             [
                 ("INCONSISTENT", "d.pdl", "S is a design screen here and a enum at a.pdl:3"),
                 ("INCONSISTENT", "d.pdl", "Old is a design screen here and a screen at a.pdl:4"),
-                ("INCONSISTENT", "e.pdl", "design screen Board differs from d.pdl:2: a plan defines a screen once"),
+                ("INCONSISTENT", "e.pdl", "design screen Board differs from d.pdl:2: a product definition defines a screen once"),
             ],
         )
 
@@ -3130,7 +3130,7 @@ class LevelTest(unittest.TestCase):
     def test_the_document_states_the_level_it_reaches(self):
         module = parse_module(LEVELED % "")
         self.assertIn("기획 수준: 실사용 가능", render(module, check(module)))
-        self.assertIn("Plan level: usable", render(module, check(module), "en"))
+        self.assertIn("Definition level: usable", render(module, check(module), "en"))
 
     def test_build_writes_a_document_for_the_required_level(self):
         import json
@@ -3396,7 +3396,7 @@ class ImportedMachineTest(unittest.TestCase):
         self.assertIn("Label : {Pending, Reviewed} init Pending final {Reviewed}\nLabel.Review @Labeler {", printed)
         self.assertEqual(to_text(parse_module(printed)), printed)
 
-    def test_the_plan_compares_an_imported_machine_with_its_declaration(self):
+    def test_the_definition_compares_an_imported_machine_with_its_declaration(self):
         labels = LABELS.replace("actor Labeler", "permission ReviewLabel\nactor Labeler grants ReviewLabel")
         labels = labels.replace("Label.Review @Labeler", "Label.Review @ReviewLabel")
         self.parse(AUDIT, labels=labels)
@@ -3729,7 +3729,7 @@ class RequestTest(unittest.TestCase):
             syntax.parse("design d\nscreen S { triggers A.B.C }\n")
         self.assertIn("Machine.Event or as the name of an event without a machine, not A.B.C", raised.exception.message)
 
-    def test_the_plan_compares_events_without_a_machine(self):
+    def test_the_definition_compares_events_without_a_machine(self):
         poses = [(Path("poses.pdl"), parse_module(POSES))]
         self.assertEqual(compare(poses), [])
         without = parse_module(POSES.replace("event BorderSnap @PoseLabel, PoseReview {\n    Vertex = Invalid => reject as bad_vertex\n    else accept\n}\n", ""))
@@ -3748,7 +3748,7 @@ class RequestTest(unittest.TestCase):
         modules = [(Path("a.pdl"), parse_module(twice % "a")), (Path("b.pdl"), parse_module(twice % "b"))]
         self.assertEqual(
             [(f.kind, f.path.name, f.message) for f in compare(modules)],
-            [("INCONSISTENT", "b.pdl", "event Snap differs from a.pdl:3: a plan defines an event once")],
+            [("INCONSISTENT", "b.pdl", "event Snap differs from a.pdl:3: a product definition defines an event once")],
         )
         kinds = [(Path("a.pdl"), parse_module(twice % "a")), (Path("b.pdl"), parse_module("module b\nSnap : {A, B}\n"))]
         self.assertEqual([f.message for f in compare(kinds)], ["Snap is a enum here and a event at a.pdl:3"])
@@ -3889,7 +3889,7 @@ class ImportedRequestTest(unittest.TestCase):
         twice = ALARM + "event OpenGate @Guard {\n    else accept\n}\n"
         self.assertEqual(self.findings(twice, GATE_BASE), [("DUPLICATE", "OpenGate is defined twice (line 13 and line 9 of base.pdl)")])
 
-    def test_the_plan_compares_an_imported_event_without_a_machine_once(self):
+    def test_the_definition_compares_an_imported_event_without_a_machine_once(self):
         self.parse(ALARM, GATE_BASE)
         plan = load(sorted(self.root.glob("*.pdl")))
         self.assertEqual(compare(plan.modules), [])
@@ -3906,7 +3906,7 @@ class ImportedRequestTest(unittest.TestCase):
         (self.root / "other.pdl").write_text("module other\nactor Guard\nevent OpenGate @Guard {\n    else accept\n}\n", encoding="utf-8")
         plan = load(sorted(self.root.glob("*.pdl")))
         conflicts = [(f.kind, f.path.name, f.message) for f in compare(plan.modules) if f.blocking]
-        self.assertEqual(conflicts, [("INCONSISTENT", "other.pdl", "event OpenGate differs from base.pdl:9: a plan defines an event once")])
+        self.assertEqual(conflicts, [("INCONSISTENT", "other.pdl", "event OpenGate differs from base.pdl:9: a product definition defines an event once")])
 
 
 CAUSES = """module photos
@@ -4278,7 +4278,7 @@ class ParameterTest(unittest.TestCase):
         closing = "Report.Close @EditGroundTruth {\n    Report = Open => Report' = Closed\n    else reject\n}\n"
         self.assertEqual(check(parse_module(context + example + closing)), [])
 
-    def test_the_plan_compares_the_parameters_of_a_machine(self):
+    def test_the_definition_compares_the_parameters_of_a_machine(self):
         plain = CAUSES.replace("(c in Cause?)", "").replace("this.cause' = c", "this.cause' = Blur")
         modules = [(Path("a.pdl"), parse_module(CAUSES)), (Path("b.pdl"), parse_module(plain.replace("module photos", "module other")))]
         self.assertEqual(
@@ -4821,7 +4821,7 @@ class StoredTest(unittest.TestCase):
             code = main(["stored", *arguments])
         return code, output.getvalue()
 
-    def test_the_snapshot_is_written_and_checked_against_the_plan(self):
+    def test_the_snapshot_is_written_and_checked_against_the_definition(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "m.pdl").write_text(STORED, encoding="utf-8")
@@ -4831,11 +4831,11 @@ class StoredTest(unittest.TestCase):
                 json.loads(snapshot.read_text(encoding="utf-8")),
                 {"enums": {}, "machines": {"Booking": {"Cancelled": "CANCELLED", "Confirmed": "CONFIRMED"}}},
             )
-            self.assertEqual(self.run_stored(str(root), "--check", str(snapshot)), (0, f"{snapshot}: matches the plan\n"))
+            self.assertEqual(self.run_stored(str(root), "--check", str(snapshot)), (0, f"{snapshot}: matches the product definition\n"))
             (root / "m.pdl").write_text(STORED.replace('stored "CONFIRMED"', 'stored "OK"'), encoding="utf-8")
             code, output = self.run_stored(str(root), "--check", str(snapshot))
         self.assertEqual(code, 1)
-        self.assertIn("Booking.Confirmed: snapshot CONFIRMED, plan OK\n", output)
+        self.assertIn("Booking.Confirmed: snapshot CONFIRMED, definition OK\n", output)
 
     def test_two_modules_that_store_one_name_differently_fail(self):
         with tempfile.TemporaryDirectory() as directory:

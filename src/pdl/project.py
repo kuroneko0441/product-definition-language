@@ -1,4 +1,4 @@
-"""Cross-module consistency check for the modules of one plan."""
+"""Cross-module consistency check for the modules of one product definition."""
 
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -10,33 +10,35 @@ UNKNOWN_COMPARED = ("provisional", "verified", "open")
 
 
 @dataclass
-class Plan:
+class Definition:
+    """The modules and design files of one product definition, with the files that cannot be read."""
+
     modules: list[tuple[Path, Module]] = field(default_factory=list)
     designs: list[tuple[Path, Design]] = field(default_factory=list)
     errors: list[PdlSyntaxError] = field(default_factory=list)
     unreadable: list[tuple[Path, Exception]] = field(default_factory=list)
 
 
-def load(files: list[Path]) -> Plan:
-    plan = Plan()
+def load(files: list[Path]) -> Definition:
+    definition = Definition()
     for path in files:
         try:
             parsed = parse(path.read_text(encoding="utf-8"), path)
         except PdlSyntaxError as error:
             error.path = error.path or path
-            plan.errors.append(error)
+            definition.errors.append(error)
         except (OSError, UnicodeDecodeError) as error:
-            plan.unreadable.append((path, error))
+            definition.unreadable.append((path, error))
         else:
             if isinstance(parsed, Design):
-                plan.designs.append((path, parsed))
+                definition.designs.append((path, parsed))
             else:
-                plan.modules.append((path, parsed))
-    return plan
+                definition.modules.append((path, parsed))
+    return definition
 
 
-def beside(source: Path) -> Plan:
-    """Load the other files of the plan that the given file belongs to."""
+def beside(source: Path) -> Definition:
+    """Load the other files of the product definition that the given file belongs to."""
     return load([path for path in sorted(source.parent.glob("*.pdl")) if path.resolve() != source.resolve()])
 
 
@@ -215,9 +217,9 @@ def difference(category: str, left: tuple, right: tuple) -> str:
     elif category == "unknown":
         parts = [f"{label} {a or 'none'} against {b or 'none'}" for label, a, b in zip(("policy", *UNKNOWN_COMPARED), left, right) if a != b]
     elif category == "design screen":
-        parts.append("a plan defines a screen once")
+        parts.append("a product definition defines a screen once")
     elif category == "event":
-        parts.append("a plan defines an event once")
+        parts.append("a product definition defines an event once")
     elif left != right:
         parts.append("the definitions differ")
     return "; ".join(parts)
@@ -231,7 +233,7 @@ def collect_design(path: Path, design: Design) -> dict[str, Entry]:
 
 
 def unused(modules: list[tuple[Path, Module]], designs: list[tuple[Path, Design]]) -> list[ProjectFinding]:
-    """Report each permission and each settled unknown value that no statement of any file of the plan uses."""
+    """Report each permission and each settled unknown value that no statement of any file of the product definition uses."""
     screens = [screen for _, design in designs for screen in design.screens]
     required = {link.path for screen in screens for link in screen.links if link.kind == "opens"}
     assumed = {name for screen in screens for name in screen.assumes}
@@ -252,18 +254,18 @@ def unused(modules: list[tuple[Path, Module]], designs: list[tuple[Path, Design]
     for path, module in modules:
         for declaration in module.declarations:
             if declaration.kind == "permission" and declaration.name not in required:
-                message = f"permission {declaration.name} is not required by any event, clause, or screen of the plan"
+                message = f"permission {declaration.name} is not required by any event, clause, or screen of the product definition"
                 note(path, module, declaration.name, declaration.line, message)
         for unknown in module.unknowns:
-            # An unverified decision already has its own note, so the plan reports it as unused only once it is verified.
+            # An unverified decision already has its own note, so the consistency check reports it as unused only once it is verified.
             if unknown.policy == "value" and unknown.identifier not in assumed and not unverified(unknown):
-                message = f"unknown {unknown.identifier} is not assumed by any statement, clause, or screen of the plan"
+                message = f"unknown {unknown.identifier} is not assumed by any statement, clause, or screen of the product definition"
                 note(path, module, unknown.identifier, unknown.line, message)
     return findings
 
 
 def untriggered(modules: list[tuple[Path, Module]], designs: list[tuple[Path, Design]]) -> list[ProjectFinding]:
-    """Report each event that a permission causes and no screen triggers, once the plan has a design file."""
+    """Report each event that a permission causes and no screen triggers, once the product definition has a design file."""
     triggered = {link.path for _, design in designs for screen in design.screens for link in screen.links if link.kind == "triggers"}
     permissions = {d.name for _, module in modules for d in module.declarations if d.kind == "permission"}
     findings: list[ProjectFinding] = []

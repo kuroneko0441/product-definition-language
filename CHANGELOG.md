@@ -1,6 +1,6 @@
 # Changelog
 
-This file records the notable changes of each release of the plan definition language (PDL) compiler. Each release is tagged `v<version>` in the Git repository.
+This file records the notable changes of each release of the product definition language (PDL) compiler. Each release is tagged `v<version>` in the Git repository.
 
 ## 0.9.0 - 2026-12-14
 

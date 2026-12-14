@@ -1,4 +1,4 @@
-"""Changes between two versions of a plan: definitions, findings, reachable states, outcomes, and stored texts that data depends on."""
+"""Changes between two versions of a product definition: definitions, findings, reachable states, outcomes, and stored texts that data depends on."""
 
 import io
 import subprocess
@@ -90,7 +90,7 @@ def read_tree(paths: list[Path]) -> dict[str, tuple[Path, Module | Design]]:
 
 
 def checkout(path: Path, revision: str, directory: Path) -> Path:
-    """Writes the plan files of a revision into a directory and returns where the given path lies in it."""
+    """Writes the product definition files of a revision into a directory and returns where the given path lies in it."""
     folder = path if path.is_dir() else path.parent
     top = Path(run_git(folder, "rev-parse", "--show-toplevel").decode().strip())
     archive = run_git(top, "archive", revision, "--", "*.pdl")

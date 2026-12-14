@@ -1,4 +1,4 @@
-"""The stored texts of a plan as one snapshot, which an app compares with the values that its code and database hold."""
+"""The stored texts of a product definition as one snapshot, which an app compares with the values that its code and database hold."""
 
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,7 +44,7 @@ def snapshot(modules: list[tuple[Path, Module]]) -> Snapshot:
 
 
 def differences(expected: dict, actual: dict) -> list[str]:
-    """Names each value whose stored text the snapshot and the plan disagree on."""
+    """Names each value whose stored text the snapshot and the product definition disagree on."""
     lines = []
     for group in ("enums", "machines"):
         old, new = expected.get(group, {}), actual.get(group, {})
@@ -52,5 +52,5 @@ def differences(expected: dict, actual: dict) -> list[str]:
             before, after = old.get(name, {}), new.get(name, {})
             for value in sorted(before.keys() | after.keys()):
                 if before.get(value) != after.get(value):
-                    lines.append(f"{name}.{value}: snapshot {before.get(value, 'none')}, plan {after.get(value, 'none')}")
+                    lines.append(f"{name}.{value}: snapshot {before.get(value, 'none')}, definition {after.get(value, 'none')}")
     return lines

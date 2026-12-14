@@ -1,4 +1,4 @@
-"""Comparison of each case folder's plan files with the documents and findings stored beside them."""
+"""Comparison of each case folder's product definition files with the documents and findings stored beside them."""
 
 import os
 import unittest
@@ -42,7 +42,7 @@ class CaseTest(unittest.TestCase):
         for folder in folders:
             with self.subTest(case=folder.name):
                 sources = sorted(folder.glob("*.pdl"))
-                self.assertTrue(sources, "a case holds at least one plan file")
+                self.assertTrue(sources, "a case holds at least one product definition file")
                 expected = outputs(sources)
                 if UPDATE:
                     for stale in folder.iterdir():

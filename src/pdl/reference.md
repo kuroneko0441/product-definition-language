@@ -1,6 +1,6 @@
 # PDL language reference
 
-This reference describes the plan definition language (PDL) that this release of the compiler accepts. `pdl reference` prints it, so a writer, human or agent, reads the syntax of the compiler it runs.
+This reference describes the product definition language (PDL) that this release of the compiler accepts. `pdl reference` prints it, so a writer, human or agent, reads the syntax of the compiler it runs.
 
 ## Module files
 
@@ -63,12 +63,12 @@ const limit : 1..5 assuming limit_decided
 The declarations mean:
 
 - `import` merges the enums, entities, terms, declarations, unknowns, constants, scopes, machines, events without a machine, named conditions and paths, and `assume` statements of another file, resolved relative to the importing file. A cycle, a missing file, or a file that is not readable UTF-8 text is a syntax error.
-- `term` names a concept that the plan uses without modeling it.
+- `term` names a concept that the product definition uses without modeling it.
 - `<Name> : {…}` declares an enum, which is a closed set of at least one value and a variable that holds one of them.
 - `<Name> { … }` declares an entity with typed fields, an optional `key`, and a `passive` flag. The flag takes the entity out of the permission rules, so the coverage check does not require a rule for it.
 - A field type is a built-in type (`Text`, `Int`, `Bool`, `Timestamp`, `Decimal`, `Money`, `Duration`, `Day`, `Week`, `Month`), an enum, or an entity, with `?` for optional and `list` for several.
 - `scope <Entity> <n>` creates exactly `n` instances named `<Entity>1` to `<Entity>n`, and `n` is at least 1 and at most 6.
-- `const <name> : <low>..<high>` declares a number that the plan has not fixed. The checker verifies the plan for every value in the range, and `assuming` ties the constant to the unknown that it stands for.
+- `const <name> : <low>..<high>` declares a number that the product definition has not fixed. The checker verifies the product definition for every value in the range, and `assuming` ties the constant to the unknown that it stands for.
 
 An imported machine keeps the states, events, clauses, counters, and display text that its file gives it, and the importing module reads it like its own machine:
 
@@ -289,13 +289,13 @@ permit Auditor View Order requires Reason
 
 The statements mean:
 
-- `actor` declares an internal role, and `external` declares a system outside the plan.
+- `actor` declares an internal role, and `external` declares a system outside the product definition.
 - `action` declares what an actor can do, optionally restricted to actors with `by` and to entities with `on`.
 - `permit` and `forbid` take an actor, an action, and an entity, each of which may be `*`, followed by an optional `:` and a formula.
 - `requires <Name>` names an item that the actor must supply, which differs from a permission that an event requires.
 - `as <tag>` names a rule, so that the `text` block can attach a rationale to it. A rule tag cannot repeat the name of a definition.
 
-A combination of an internal actor, an action, and an entity that is not passive is a hole in every world of the conditions that no rule covers. The language never reads silence as permission, because its purpose is to find the cases that the planner did not think of.
+A combination of an internal actor, an action, and an entity that is not passive is a hole in every world of the conditions that no rule covers. The language never reads silence as permission, because its purpose is to find the cases that the writer did not think of.
 
 A permission names something that an account may do, and an actor is a role that grants permissions:
 
@@ -330,8 +330,8 @@ law month_order: Order.placed_on < next(Order.placed_on)
 
 The statements mean:
 
-- `assume` states a formula that the plan takes as given, and no check verifies it.
-- `inv` states a formula that the plan must keep.
+- `assume` states a formula that the product definition takes as given, and no check verifies it.
+- `inv` states a formula that the product definition must keep.
 - `prop` states a property that the checker verifies and never assumes. `always` requires the formula in every reachable state, and `reachable` requires it in at least one.
 - `can <formula>` inside a `prop` holds in a state from which some sequence of transitions leads to a state that satisfies the formula.
 - `eventually <formula>` inside a `prop` holds in a state from which every fair run reaches a state that satisfies the formula. A `prop` that starts with `eventually` requires it in every initial state.
@@ -403,7 +403,7 @@ A computed value states its inputs and never its calculation, because calculatio
 
 ## Unknowns
 
-An unknown records something that the plan does not yet decide:
+An unknown records something that the product definition does not yet decide:
 
 ```
 unknown value limit_decided { label "제한 횟수" source "회의록 12행" provisional "3회" verified yes }
@@ -458,7 +458,7 @@ An entry can name a definition that the module imports. An entry that names noth
 
 ## Layers
 
-A plan has a concept layer and a design layer. The modules are the concept layer, which holds the workflows, rules, and constraints of the business. The design files are the design layer, which holds the screens that present the concepts.
+A product definition has a concept layer and a design layer. The modules are the concept layer, which holds the workflows, rules, and constraints of the business. The design files are the design layer, which holds the screens that present the concepts.
 
 A rule that still holds when a screen is replaced by another screen or by an API belongs to the concept layer. A machine named after a control is such a rule under the wrong name: `SplitToggle`, which cannot turn off while a split quantity is entered, becomes `SplitMode` in a module, and a design file records that a toggle triggers its events. A permission to view something is a business rule too, so a module declares it and a screen only names it.
 
@@ -466,7 +466,7 @@ Only the design layer names the other layer. A module holds no design screen and
 
 ## Design files
 
-A design file is a file with the `.pdl` extension that starts with `design <name>` and sits in the directory of the modules of its plan. It holds screens and one `text` block, and any other statement is a syntax error:
+A design file is a file with the `.pdl` extension that starts with `design <name>` and sits in the directory of the modules of its product definition. It holds screens and one `text` block, and any other statement is a syntax error:
 
 ```
 design edi_input
@@ -498,9 +498,9 @@ A `note` is prose about how the screen presents a link, such as a control, a pos
 
 The compiler checks a design file against the other files of its directory and reports these findings:
 
-- `UNDEFINED`: a link or an assumption names nothing that a module of the plan defines.
-- `DUPLICATE`: a screen is defined twice, a screen lists a link twice, or the design shares its name with another file of the plan.
-- `MISSING`: a file beside the design cannot be read as a plan file, so the links are not checked.
+- `UNDEFINED`: a link or an assumption names nothing that a module of the product definition defines.
+- `DUPLICATE`: a screen is defined twice, a screen lists a link twice, or the design shares its name with another file of the product definition.
+- `MISSING`: a file beside the design cannot be read as a product definition file, so the links are not checked.
 
 A design file reaches no level. `pdl build` writes a document that lists the links of each screen with the module that defines each one.
 
@@ -528,17 +528,17 @@ A finding is one hole or one note that the compiler reports about a module, with
 - `MISSING_SOURCE`: an unknown has no source.
 - `MISSING`: a required part, such as an initial state or the time limit of a clause that `time` causes, is absent.
 - `TOO_LARGE`: a check that only enumeration can run would pass the enumeration limit and was not run, or the solver did not decide a check within its time limit.
-- `INCONSISTENT`: two modules of one plan define a name in conflicting ways.
+- `INCONSISTENT`: two modules of one product definition define a name in conflicting ways.
 
 The non-blocking kinds are notes:
 
 - `UNVERIFIED`: a provisional decision has not been confirmed by the business.
-- `UNREFERENCED`: a declared name that no file of the plan uses, which is an unknown value that no statement, clause, or screen assumes and that `UNVERIFIED` does not report, or a permission that no event, clause, or screen requires. Only `pdl consistency` reports it, because another module or a design file can use the name.
+- `UNREFERENCED`: a declared name that no file of the product definition uses, which is an unknown value that no statement, clause, or screen assumes and that `UNVERIFIED` does not report, or a permission that no event, clause, or screen requires. Only `pdl consistency` reports it, because another module or a design file can use the name.
 - `LABEL_DIFFERS`: two modules label one name differently.
 - `REDECLARED`: two files declare one unknown, so the modules ask the question twice instead of sharing it through `import`.
 - `DEPRECATED`: a module holds a screen, which a later release refuses.
 - `RACE`: two events that clauses with different actors cause are both accepted in one reachable state, and the two orders of processing them end in different states or one order refuses the second event. Each pair of events is reported once at the first state where it races, and the generated document lists every race under concurrent requests with both orders. A pair with an event that the module imports is left out, and so is a module whose states pass the enumeration limit.
-- `UNTRIGGERED`: a permission causes an event of a machine or an event without a machine that no screen triggers. `pdl consistency` reports it once the plan has a design file, and it leaves out an event that only actors cause, because an actor can be a background job without a screen.
+- `UNTRIGGERED`: a permission causes an event of a machine or an event without a machine that no screen triggers. `pdl consistency` reports it once the product definition has a design file, and it leaves out an event that only actors cause, because an actor can be a background job without a screen.
 
 Each kind except `UNREFERENCED`, `LABEL_DIFFERS`, `REDECLARED`, `DEPRECATED`, `UNTRIGGERED`, and `RACE` bounds the level that a module reaches. A module reaches a level when no finding bounds that level or a lower one. The levels, from the lowest, are:
 
@@ -549,15 +549,15 @@ Each kind except `UNREFERENCED`, `LABEL_DIFFERS`, `REDECLARED`, `DEPRECATED`, `U
 
 `--require <level>` of `pdl build` and `pdl check` sets the level that a module must reach, and `usable` is the default. A finding is blocking when it bounds the required level or a lower one, so the blocking and non-blocking kinds listed earlier hold for the default. The generated document states the level that the module reaches.
 
-## Modules of one plan
+## Modules of one product definition
 
-A plan splits into modules that the compiler builds one at a time, and `pdl consistency` compares them. Entities of the same name may list different fields, because a module lists only the slice of an entity that it uses, and a term is a stub that another module may model. Two modules conflict when they define one name as different kinds of thing, give an enum different values or stored texts, give a field different types, declare different keys, fix a shared field in one module only, give a constant different ranges, give one actor different permissions, describe one machine differently, including the parameters of its events, each declare an event without a machine of the same name in their own file, which a plan defines once, or give one unknown a different policy, provisional decision, `verified` flag, or `open` flag, where an omitted flag means `no`. Whether an entity is passive and which actors and entities an action names may differ, because each module covers the permission rules of its own slice. The source of an unknown may differ, because one question can come from several places.
+A product definition splits into modules that the compiler builds one at a time, and `pdl consistency` compares them. Entities of the same name may list different fields, because a module lists only the slice of an entity that it uses, and a term is a stub that another module may model. Two modules conflict when they define one name as different kinds of thing, give an enum different values or stored texts, give a field different types, declare different keys, fix a shared field in one module only, give a constant different ranges, give one actor different permissions, describe one machine differently, including the parameters of its events, each declare an event without a machine of the same name in their own file, which a product definition defines once, or give one unknown a different policy, provisional decision, `verified` flag, or `open` flag, where an omitted flag means `no`. Whether an entity is passive and which actors and entities an action names may differ, because each module covers the permission rules of its own slice. The source of an unknown may differ, because one question can come from several places.
 
-`pdl consistency` also reads the design files of the plan. A screen that two design files define, or that shares its name with a definition of a module, is a conflict.
+`pdl consistency` also reads the design files of the product definition. A screen that two design files define, or that shares its name with a definition of a module, is a conflict.
 
 ## Comparing versions
 
-`pdl diff <old> <new>` compares two versions of a plan, and `pdl diff <paths> --base <revision>` compares the paths with the plan files of a git revision, which it reads into a temporary directory without changing the repository. Modules and design files are paired by name, a pair whose files and imported files are unchanged is left out, and each changed module reports:
+`pdl diff <old> <new>` compares two versions of a product definition, and `pdl diff <paths> --base <revision>` compares the paths with the product definition files of a git revision, which it reads into a temporary directory without changing the repository. Modules and design files are paired by name, a pair whose files and imported files are unchanged is left out, and each changed module reports:
 
 - The level that each version reaches and the findings that the new version adds or resolves, paired by their keys.
 - The definitions that the module itself declares and the new version adds, removes, or changes, with the values, states, events, or fields that a change adds or removes.
@@ -569,10 +569,10 @@ A plan splits into modules that the compiler builds one at a time, and `pdl cons
 
 ## Stored texts
 
-`pdl stored <paths>` prints the stored texts of every module as one JSON snapshot, which maps each enum and each machine to its values or states that have a stored text. An app commits the snapshot and compares the values that its code and its database constraints hold with it, so a test of the app needs neither the plan nor the compiler:
+`pdl stored <paths>` prints the stored texts of every module as one JSON snapshot, which maps each enum and each machine to its values or states that have a stored text. An app commits the snapshot and compares the values that its code and its database constraints hold with it, so a test of the app needs neither the product definition nor the compiler:
 
 - `--output <file>` writes the snapshot to the file.
-- `--check <file>` compares a snapshot with the plan, names each value whose stored text differs, and fails when one does.
+- `--check <file>` compares a snapshot with the product definition, names each value whose stored text differs, and fails when one does.
 - Two modules that give one enum or machine different stored texts are `INCONSISTENT`, and the command fails.
 
 ## Test scenarios

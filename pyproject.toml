@@ -1,7 +1,7 @@
 [project]
-name = "plan-definition-language"
-version = "0.9.0"
-description = "Compiler that finds holes in plan definitions and renders hole-free modules."
+name = "product-definition-language"
+version = "0.10.0"
+description = "Compiler that finds holes in product definitions and renders hole-free modules."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["z3-solver==4.16.0.0"]

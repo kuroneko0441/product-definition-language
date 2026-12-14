@@ -119,7 +119,7 @@ def narrate_outcome(steps: list[Step], changes: dict[str, str], names: Names, la
 
 
 def narrate_refusal(steps: list[Step], names: Names, language: str) -> str:
-    """Retells a path whose last event the plan refuses."""
+    """Retells a path whose last event the product definition refuses."""
     korean = language == "ko"
     *before, last = (step_text(names, step, korean) for step in steps)
     if korean:
