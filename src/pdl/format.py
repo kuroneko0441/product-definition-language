@@ -248,12 +248,12 @@ class Writer:
         for keyword, items in (("assume", module.premises), ("inv", module.invariants)):
             for item in items:
                 lines.append(f"{keyword} {item.name}: {formula_source(item.formula)}{assuming(item.assumes)}")
-                self.text(item.name, why=item.why)
+                self.text(item.name, why=item.why, source=item.citation)
         for law in module.laws:
             lines.append(
                 f"law {law.identifier}: {term_source(law.left)} {law.operator} {term_source(law.right)}{assuming(law.assumes)}"
             )
-            self.text(law.identifier, why=law.why)
+            self.text(law.identifier, why=law.why, source=law.citation)
         self.section(lines)
         lines = [f"pred {item.name}({', '.join(item.parameters)}): {formula_source(item.formula)}" for item in module.predicates]
         lines += [f"fun {item.name}({', '.join(item.parameters)}): {item.path}" for item in module.functions]
@@ -283,7 +283,7 @@ class Writer:
         for assertion in module.assertions:
             mode = "" if assertion.mode == "start" else f"{assertion.mode} "
             lines.append(f"prop {assertion.name}: {mode}{formula_source(assertion.formula)}{assuming(assertion.assumes)}")
-            self.text(assertion.name, why=assertion.why)
+            self.text(assertion.name, why=assertion.why, source=assertion.citation)
         for scenario in module.scenarios:
             start = " & ".join(
                 [f"{scenario.machine} = {scenario.start}"]

@@ -1225,7 +1225,7 @@ class Parser:
             self.named_texts[key[0]] = seen + 1
             owner = candidates[min(seen, len(candidates) - 1)]
             unused = [name for name in text if name not in ("label", "why", "mixed", "source")]
-            if "source" in text and isinstance(owner, Request):
+            if "source" in text and isinstance(owner, (Request, Invariant, Premise, Assertion, Law)):
                 owner.citation = text["source"]
             elif "source" in text:
                 unused.append("source")

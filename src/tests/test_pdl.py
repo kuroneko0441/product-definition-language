@@ -2118,6 +2118,17 @@ class CitationTest(unittest.TestCase):
         self.assertIn('Door.Push.c1 source "출입 정책 2절"', printed)
         self.assertEqual(to_text(parse_module(printed)), printed)
 
+    def test_invariants_assumptions_and_properties_take_a_source(self):
+        text = CITED.replace("text {\n", "inv opened: Door = Opened | Door = Closed\nprop shuts: reachable Door = Closed\n" "text {\n    opened source \"보안 정책 1절\"\n    shuts source \"요구사항 9행\"\n")
+        module = parse_module(text)
+        self.assertEqual([module.invariants[0].citation, module.assertions[0].citation], ["보안 정책 1절", "요구사항 9행"])
+        document = render(module, [], "ko")
+        self.assertIn("- opened\n  - 출처: 보안 정책 1절\n", document)
+        self.assertIn("- shuts\n  - 출처: 요구사항 9행\n", document)
+        printed = to_text(module)
+        self.assertIn('opened source "보안 정책 1절"', printed)
+        self.assertEqual(to_text(parse_module(printed)), printed)
+
     def test_a_name_that_cannot_hold_a_source_refuses_it(self):
         for entry in ('Door.Closed source "x"', 'Clerk source "x"', 'Door source "x"'):
             with self.assertRaises(PdlSyntaxError, msg=entry) as raised:

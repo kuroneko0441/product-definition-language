@@ -283,6 +283,7 @@ class Law:
     right: Term
     why: str = ""
     assumes: list[str] = field(default_factory=list)
+    citation: str = ""
 
 
 @dataclass
@@ -362,6 +363,7 @@ class Invariant:
     formula: Formula
     why: str = ""
     assumes: list[str] = field(default_factory=list)
+    citation: str = ""
 
 
 @dataclass
@@ -398,6 +400,7 @@ class Premise:
     formula: Formula
     why: str = ""
     assumes: list[str] = field(default_factory=list)
+    citation: str = ""
 
 
 @dataclass
@@ -408,6 +411,7 @@ class Assertion:
     formula: Formula
     why: str = ""
     assumes: list[str] = field(default_factory=list)
+    citation: str = ""
 
 
 @dataclass

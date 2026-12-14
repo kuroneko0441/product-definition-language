@@ -450,7 +450,7 @@ The entries mean:
 - `<Machine>.<Event>.<tag>` and the tag of a rule attach a rationale to a clause or a rule, and `after` records a time limit of a clause as text.
 - `<Machine>.<Event>.else` names the `else` clause of an event, and `<Machine>.else` names the `else` clause of the machine declaration. `<Machine>.else` takes only `why` and `source`, which become the rationale and the source of that clause in every event that receives it.
 - `<Event>` labels an event without a machine and takes `why`, `<Event>.<tag>` attaches a rationale and an `after` to a clause of it, and `<Event>.else` names its `else` clause.
-- `source` names where a rule, a clause, an `else` clause, an event of a machine, or an event without a machine comes from, such as a meeting record, and the generated document shows it under the item. A missing source is no finding.
+- `source` names where a rule, a clause, an `else` clause, an event of a machine, an event without a machine, an `inv`, an `assume`, a `prop`, or a `law` comes from, such as a meeting record, and the generated document shows it under the item. A missing source is no finding.
 - `mixed` labels the extra value of a derivation.
 
 An entry can name a definition that the module imports. An entry that names nothing in the module is a syntax error, and so is an entry that gives a name a label or a rationale that the name cannot hold or gives one attribute twice.

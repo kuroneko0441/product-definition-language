@@ -16,6 +16,7 @@ from .checks import (
 from .ground import expand
 from .model import (
     TIME_ACTOR,
+    Assertion,
     Change,
     Design,
     Handling,
@@ -23,6 +24,7 @@ from .model import (
     Machine,
     Module,
     Parameter,
+    Premise,
     Reference,
     Request,
     Term,
@@ -923,6 +925,7 @@ def render(module: Module, findings: list[Finding], language: str = "ko", draft:
         lines += [f"## {labels['laws']}", ""]
         for law in module.laws:
             lines.append(f"- {law.why or law.identifier}{assumption_text(law.assumes, module, labels)}")
+            lines += cited(law.citation, labels)
         lines.append("")
     lines += render_machines(module, labels, names, language)
     lines += render_permissions(module, index, labels, names, language, summary=False)
@@ -933,6 +936,7 @@ def render(module: Module, findings: list[Finding], language: str = "ko", draft:
         lines += [f"## {labels['invariants']}", ""]
         for invariant in module.invariants:
             lines.append(f"- {invariant.why or invariant.name}{assumption_text(invariant.assumes, module, labels)}")
+            lines += cited(invariant.citation, labels)
         lines.append("")
     races = [narrate(finding.witness, names, language) for finding in findings if finding.kind == "RACE" and finding.witness]
     if races:
@@ -945,13 +949,16 @@ def render(module: Module, findings: list[Finding], language: str = "ko", draft:
         if machine in machines
     ]
     premises = [premise for premise in module.premises if not module.imported(premise.line)]
+    def stated(item: Premise | Assertion) -> list[str]:
+        return [f"- {item.why or item.name}{assumption_text(item.assumes, module, labels)}", *cited(item.citation, labels)]
+
     for key, items in (
-        ("premises", [(item.why or item.name) + assumption_text(item.assumes, module, labels) for item in premises]),
-        ("fair", fair),
-        ("assertions", [(item.why or item.name) + assumption_text(item.assumes, module, labels) for item in module.assertions]),
+        ("premises", [line for item in premises for line in stated(item)]),
+        ("fair", [f"- {item}" for item in fair]),
+        ("assertions", [line for item in module.assertions for line in stated(item)]),
     ):
         if items:
-            lines += [f"## {labels[key]}", ""] + [f"- {item}" for item in items] + [""]
+            lines += [f"## {labels[key]}", "", *items, ""]
     appendix = []
     formulas = (
         [
