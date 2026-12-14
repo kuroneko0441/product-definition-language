@@ -2,6 +2,21 @@
 
 This file records the notable changes of each release of the product definition language (PDL) compiler. Each release is tagged `v<version>` in the Git repository.
 
+## 0.10.0 - 2026-12-14
+
+This release adds the following feature:
+
+- `source` in the `text` block also names where an `inv`, an `assume`, a `prop`, or a `law` comes from.
+
+This release changes the following behavior:
+
+- The language is the product definition language, and the package is `product-definition-language`. Messages and documents call the modules and design files of one directory a product definition, and the English document labels its level as the definition level.
+
+This release fixes the following problems:
+
+- A `RACE` note says that an order changes nothing instead of ending with any condition.
+- A `RACE` note applies the second event when its clause reads fewer values than the clause of the first order, instead of reporting it as refused.
+
 ## 0.9.0 - 2026-12-14
 
 This release adds the following features:
