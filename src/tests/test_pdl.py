@@ -2129,6 +2129,25 @@ class CitationTest(unittest.TestCase):
         self.assertIn('opened source "보안 정책 1절"', printed)
         self.assertEqual(to_text(parse_module(printed)), printed)
 
+    def test_assumptions_and_laws_take_a_source(self):
+        text = CITED.replace(
+            "text {\n",
+            "E passive { a: Month\nb: Month }\n"
+            "assume either: Door = Closed | Door = Opened\n"
+            "law later: E.b = next(E.a)\n"
+            "text {\n"
+            '    either source "출입 정책 1절"\n'
+            '    later source "월 마감 규정"\n',
+        )
+        module = parse_module(text)
+        self.assertEqual([module.premises[0].citation, module.laws[0].citation], ["출입 정책 1절", "월 마감 규정"])
+        document = render(module, [], "ko")
+        self.assertIn("- either\n  - 출처: 출입 정책 1절\n", document)
+        self.assertIn("- later\n  - 출처: 월 마감 규정\n", document)
+        printed = to_text(module)
+        self.assertIn('later source "월 마감 규정"', printed)
+        self.assertEqual(to_text(parse_module(printed)), printed)
+
     def test_a_name_that_cannot_hold_a_source_refuses_it(self):
         for entry in ('Door.Closed source "x"', 'Clerk source "x"', 'Door source "x"'):
             with self.assertRaises(PdlSyntaxError, msg=entry) as raised:

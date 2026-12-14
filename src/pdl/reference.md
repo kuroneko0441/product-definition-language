@@ -436,6 +436,7 @@ text {
     Booking.Confirm "확정" why "직원이 결제를 확인하고 확정한다."
     Account.Fail.lock why "한도에 닿으면 잠근다." after "즉시" source "보안 정책 3절"
     closed why "종료된 주문은 승인하지 않는다." source "운영 회의록 12행"
+    confirmed_is_paid why "확정한 예약은 결제를 마친 예약이다." source "결제 정책 2절"
     Status.Active "활성" stored "ACTIVE"
     Order.placed_on "주문일" why "주문을 넣은 날이다."
     Standing "이용자 상태" mixed "혼합"
