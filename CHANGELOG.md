@@ -2,6 +2,18 @@
 
 This file records the notable changes of each release of the product definition language (PDL) compiler. Each release is tagged `v<version>` in the Git repository.
 
+## 0.14.0 - 2026-12-16
+
+This release changes the following behavior:
+
+- When the states that the checks count pass the limit, the checks count once the imported states that give every comparison of the module the same result and reach the same such states through imported events that change none of these results. A module that imports a machine gated by imported switches, such as menus that an imported event turns on and off, no longer reports `TOO_LARGE`. Imported states that can repeat such events forever stay apart from those that cannot, so an `eventually` keeps its result.
+- A path of a finding or a scenario includes the imported events that a counted state takes first, so every event of the path can happen in order.
+- The checks start from one combination of each set of fixed values that swapping values relates, when no statement names those values alone and they belong to the same enums and the same listed sets of `in`. A module that compares the kind of a link with the kind of a menu in a scope of one menu no longer needs an assumption that fixes the kind.
+
+This release fixes the following problem:
+
+- A `define` whose cases read an imported machine of an entity that no other statement of the module reads no longer reports `UNDEFINED`, and a module that imports such a define without reading its variable leaves the define to its file.
+
 ## 0.13.0 - 2026-12-16
 
 This release adds the following feature:
