@@ -287,6 +287,8 @@ LABELS = {
 
 
 MINIMUM_DUPLICATE_LENGTH = 12
+# The findings whose subject is an unknown, which the draft names by its label.
+UNKNOWN_KINDS = ("UNKNOWN_STRUCTURE", "UNKNOWN_VALUE", "MISSING_SOURCE", "UNVERIFIED")
 # Words that the lexer of a Mermaid state diagram reads as keywords in any case, so that a state id cannot be one of them.
 MERMAID_KEYWORDS = {
     "accdescr",
@@ -714,11 +716,19 @@ def render_machines(
             entity = names.field_types.get((entity, member), "").removesuffix("?")
         return "의 ".join(parts)
 
+    def assigned_text(names: Names, path: str, value: str, copied: str) -> str:
+        """Returns the wording of a change of a field that a path from an event input, a quantified variable, or no instance names."""
+        if language != "ko":
+            return f"{path} = {copied or names.chosen.get(value, value)}"
+        walked = names.walk(path) if "." in path else None
+        shown = "의 ".join(walked[0]) if walked else path if "." in path else names.show(path)
+        return f"{shown} = {copied or names.value(path, value)}"
+
     def update_text(names: Names, machine: Machine, path: str, value: str) -> str:
         attribute = path.removeprefix("this.")
         copied = copied_text(names, value, {"this": machine.entity}) if "." in value else ""
         if attribute == path:
-            return f"{path} = {copied or names.chosen.get(value, value)}"
+            return assigned_text(names, path, value, copied)
         kind = names.field_types.get((machine.entity, attribute), "").removesuffix("?")
         return f"{names.field(machine.entity, attribute)} = {copied or names.value(kind, value)}"
 
@@ -1060,7 +1070,7 @@ def render_machines(
             changes = [
                 change_text(event_names, path, value)
                 if changed(path)
-                else f"{path} = {copied_text(event_names, value, {}) if '.' in value else event_names.chosen.get(value, value)}"
+                else assigned_text(event_names, path, value, copied_text(event_names, value, {}) if "." in value else "")
                 for path, value in item.updates
             ]
             changes += [every_text(event_names, change) for change in item.changes]
@@ -1103,7 +1113,7 @@ def render_machines(
                 lines.append(f"  - {labels['why']}: {item.why}")
             lines += cited(item.citation, labels)
         lines.append("")
-    lines += reaction_lines(module, reactions, labels, names, language, change_text, every_text, changer_text, changed)
+    lines += reaction_lines(module, reactions, labels, names, language, change_text, every_text, changer_text, changed, assigned_text)
     return lines
 
 
@@ -1117,6 +1127,7 @@ def reaction_lines(
     every_text: Callable[[Names, Change, str], str],
     changer_text: Callable[[str, str], str],
     changed: Callable[[str], str],
+    assigned_text: Callable[[Names, str, str, str], str],
 ) -> list[str]:
     """Returns the section that lists, for each imported event that the module answers, the changes that its step adds."""
     if not reactions:
@@ -1131,7 +1142,7 @@ def reaction_lines(
         lines += [f"### {changer_text(reaction.machine, reaction.event)}", ""]
         for clause in reaction.clauses:
             changes = [
-                change_text(event_names, path, value) if changed(path) else f"{path} = {event_names.chosen.get(value, value)}"
+                change_text(event_names, path, value) if changed(path) else assigned_text(event_names, path, value, "")
                 for path, value in clause.updates
             ]
             changes += [every_text(event_names, change, cause.entity if cause else "") for change in clause.changes]
@@ -1206,10 +1217,16 @@ def render_design(design: Design, definition: Definition, findings: list[Finding
 
 def render(module: Module, findings: list[Finding], language: str = "ko", draft: bool = False) -> str:
     labels = LABELS[language]
+    whole = module
     module = without_unread_imports(module)
     expanded, _ = expand(module)
     index = Index(expanded)
     names = Names(module, language)
+    if language == "ko":
+        # A define can compute from an imported machine that no rule of the module reads, which still reads by its label.
+        for machine in whole.machines:
+            if machine.label:
+                names.labels.setdefault(machine.name, machine.label)
 
     def titled(name: str) -> str:
         return f"{names.show(name)} ({name})" if names.show(name) != name else name
@@ -1219,10 +1236,16 @@ def render(module: Module, findings: list[Finding], language: str = "ko", draft:
     lines = [f"# {title}", "", f"{labels['level']}: {level_title(language, level)}", ""]
     if draft:
         lines += [f"## {labels['draft']}", "", labels["draft_note"], ""]
+        unknown_labels = {u.identifier: u.attributes["label"] for u in module.unknowns if "label" in u.attributes}
         for finding in findings:
             if not finding.blocking:
                 continue
-            lines.append(f"- {finding.kind}: {finding.message}")
+            message = finding.message
+            label = unknown_labels.get(finding.subject[0]) if language == "ko" and finding.subject else None
+            if label and finding.kind in UNKNOWN_KINDS:
+                identifier = finding.subject[0]
+                message = message.replace(f"{identifier} ({label})", label).replace(identifier, label)
+            lines.append(f"- {finding.kind}: {message}")
             narrative = narrate(finding.witness, names, language) if finding.witness else ""
             if narrative:
                 lines.append(f"  - {narrative}")

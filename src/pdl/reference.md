@@ -553,6 +553,8 @@ The entries mean:
 
 An entry can name a definition that the module imports. An entry that names nothing in the module is a syntax error, and so is an entry that gives a name a label or a rationale that the name cannot hold or gives one attribute twice.
 
+The Korean document names a field that a change sets through an event input or a quantified variable by the labels of the path, such as `고른 거래 조회의 거래 가능 여부 = 보유중` for `l.badge' = Held`, and writes `none` as `없음`. A name without a label keeps its identifier.
+
 ## Layers
 
 A product definition has a concept layer and a design layer. The modules are the concept layer, which holds the workflows, rules, and constraints of the business. The design files are the design layer, which holds the screens that present the concepts.

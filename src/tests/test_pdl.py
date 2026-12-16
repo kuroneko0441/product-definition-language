@@ -4723,7 +4723,7 @@ class ParameterTest(unittest.TestCase):
         korean = render(module, check(module))
         self.assertIn("- 사건 '원인 기록'의 입력: 원인(없음 포함)\n", korean)
         self.assertIn("- '열림' 상태에서 고른 원인이 '흐림'일 때 '원인 기록'이 일어나면 '열림' 상태가 된다. (주체: 정답 편집 권한을 가진 계정) (값 변경: 원인 = 고른 원인)\n", korean)
-        self.assertIn("- '열림' 상태에서 고른 원인이 '흐림'이 아닐 때 '원인 기록'이 일어나면 '열림' 상태가 된다. (주체: 정답 편집 권한을 가진 계정) (값 변경: 원인 = none)\n", korean)
+        self.assertIn("- '열림' 상태에서 고른 원인이 '흐림'이 아닐 때 '원인 기록'이 일어나면 '열림' 상태가 된다. (주체: 정답 편집 권한을 가진 계정) (값 변경: 원인 = 없음)\n", korean)
         english = render(module, check(module), "en")
         self.assertIn("- Input of RecordCause: Cause (or none)\n", english)
         self.assertIn("- In Open when the chosen Cause is Blur, RecordCause moves to Open. (actor: anyone holding EditGroundTruth) (sets: Cause = the chosen Cause)\n", english)
@@ -4737,6 +4737,25 @@ class ParameterTest(unittest.TestCase):
         self.assertIn("### Mark\n\n- Input of Mark: Cause\n- When the chosen Cause is one of Blur, Glare, Mark changes OcrReportPhoto1.cause = the chosen Cause.", english)
         run = parse_module(CAUSES + CAUSES_TEXT + "run r: Report = Open -> RecordCause(Glare), Close -> Report = Closed\n")
         self.assertIn("- 사건 순서: 원인 기록(반사), 닫기\n", render(run, check(run)))
+
+    def test_the_document_names_a_field_that_an_event_input_changes_by_its_labels(self):
+        marking = BARE + "event Mark(p in OcrReportPhoto, c in Cause) @EditGroundTruth {\n"
+        marking += "    p.cause = none & c != Crop => p.cause' = c\n    p.cause = none & c = Crop => p.cause' = Blur\n    p.cause != none => reject\n}\n"
+        module = parse_module(marking + CAUSES_TEXT.replace('    Report.RecordCause "원인 기록"\n', '    Mark "표시"\n'))
+        korean = render(module, check(module))
+        self.assertIn("- 고른 사진의 원인이 없고 고른 원인이 '잘림'이 아닐 때 다음을 변경한다: 고른 사진의 원인 = 고른 원인.", korean)
+        self.assertIn("- 고른 사진의 원인이 없고 고른 원인이 '잘림'일 때 다음을 변경한다: 고른 사진의 원인 = 흐림.", korean)
+        self.assertIn("- 고른 사진의 원인이 있을 때 받아들이지 않는다.", korean)
+        english = render(module, check(module), "en")
+        self.assertIn("Mark changes p.cause = the chosen Cause.", english)
+
+    def test_the_draft_names_an_unknown_by_its_label(self):
+        text = CAUSES + 'unknown value crop_rule { label "잘림 처리" source "회의록" open yes }\n'
+        text = text.replace("Report = Open => this.cause' = c", "Report = Open => this.cause' = c assuming crop_rule")
+        module = parse_module(text + CAUSES_TEXT)
+        findings = check(module)
+        self.assertIn("- UNKNOWN_VALUE: unknown 잘림 처리 has no provisional decision\n", render(module, findings, draft=True))
+        self.assertIn("- UNKNOWN_VALUE: unknown crop_rule has no provisional decision\n", render(module, findings, "en", draft=True))
 
     def test_the_module_is_written_back(self):
         runs = (
@@ -6320,6 +6339,12 @@ class CompositionTest(unittest.TestCase):
         assert system is not None
         self.assertEqual(reduced, plain)
         self.assertEqual(len(system.seen), 6)
+
+    def test_a_computed_value_names_an_imported_machine_that_no_rule_reads_by_its_label(self):
+        text = ALARMED.replace("Alarm = Off & Gate = Open", "Alarm = Off")
+        text += 'Post key (id) passive {\n    id: Text\n}\nscope Post 1\nderive Watched of Post : Bool from Gate\ntext {\n    Post "초소"\n    Watched "감시 여부"\n}\n'
+        module = self.parse(text, MEMBERS + 'text {\n    Gate "출입문"\n}\n')
+        self.assertIn("- 감시 여부는 초소의 계산값(Bool)이며 출입문에서 계산한다.\n", render(module, check(module)))
 
     def test_a_module_that_imports_a_reaction_takes_it_too(self):
         (self.root / "badged.pdl").write_text(BADGED.replace("module main", "module badged"), encoding="utf-8")
