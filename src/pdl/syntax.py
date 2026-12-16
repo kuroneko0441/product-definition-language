@@ -1484,8 +1484,10 @@ def join_slices(module: Module) -> None:
             entities.append(entity)
             continue
         # One file that declares an entity twice holds a duplicate, which the check reports.
+        # An entity that another import already joined keeps the line of its first slice, so it arrives on the line of a declaration that is not its duplicate.
         conflict = slice_conflict(whole, entity)
-        if conflict or module.locate(whole.line)[0] == module.locate(entity.line)[0]:
+        twice = whole.line != entity.line and module.locate(whole.line)[0] == module.locate(entity.line)[0]
+        if conflict or twice:
             if conflict:
                 module.slice_conflicts[entity.line] = conflict
             entities.append(entity)
@@ -1513,7 +1515,8 @@ def join_slices(module: Module) -> None:
         whole.field_notes = {**entity.field_notes, **whole.field_notes}
         whole.label = whole.label or entity.label
         whole.why = whole.why or entity.why
-        joined.add(entity.line)
+        if entity.line != whole.line:
+            joined.add(entity.line)
     module.entities = entities
     module.definitions = [item for item in module.definitions if item[0] != "entity" or item[2] not in joined]
 
