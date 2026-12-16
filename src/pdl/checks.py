@@ -1752,6 +1752,9 @@ class Reduction:
     # The imported events of each part, which a stuttering reduction replaces with the moves of its classes.
     steps: list[list[Action]] = field(default_factory=list)
     stuttering: bool = False
+    # The shadows of each part, which a stuttering reduction takes from every value of a class, and the clauses that take the changes of the reactions over each shadow.
+    shadows: list[list[Action]] = field(default_factory=list)
+    reactions: dict[int, list[Action]] = field(default_factory=dict)
 
     def key(self, config: tuple) -> tuple:
         classes = []
@@ -1953,7 +1956,8 @@ def split_actions(
 
     def reacting(action: Action) -> bool:
         transition = action.origin
-        return module.imported(transition.line) and any(not module.imported(line) for line in transition.reacted)
+        # A reaction of an imported file to an event of a file that it imports stays apart from that event as a reaction of the module does.
+        return module.imported(transition.line) and any(not same_file(module, transition.line, line) for line in transition.reacted)
 
     def added(action: Action) -> set[str]:
         """Returns the values that only the reactions of an action change."""
@@ -1985,6 +1989,13 @@ def split_actions(
     return outer, inner, coupled, shadowing
 
 
+def casts(shadow: Action, action: Action) -> bool:
+    """Tells whether an action that takes the changes of a reaction is a step of the clause that a shadow stands for."""
+    if shadow.origin.line != action.origin.line or shadow.machine != action.machine or shadow.origin.source != action.origin.source:
+        return False
+    return all(formula in action.guard for formula in shadow.guard)
+
+
 def reaction_effects(coupled: list[Action], shadows: list[Action]) -> dict[int, tuple]:
     """Returns for each shadow what the actions that take the changes of reactions over it add, which tells its steps apart from others.
 
@@ -1993,9 +2004,7 @@ def reaction_effects(coupled: list[Action], shadows: list[Action]) -> dict[int, 
     effects: dict[int, set[tuple]] = {id(shadow): set() for shadow in shadows}
     for action in coupled:
         for shadow in shadows:
-            if shadow.origin.line != action.origin.line or shadow.machine != action.machine or shadow.origin.source != action.origin.source:
-                continue
-            if not all(formula in action.guard for formula in shadow.guard):
+            if not casts(shadow, action):
                 continue
             added = tuple(sorted(repr(formula) for formula in (*action.guard, *action.after, *action.facts) if formula not in shadow.guard))
             updates = tuple(sorted(repr(item) for item in action.updates if item not in shadow.updates))
@@ -2068,6 +2077,7 @@ def imported_reduction(
     shown = {position for position, name in enumerate(names) if name in observed}
     fixed = {position for position, name in enumerate(names) if name in rigid}
     stepping = []
+    casting: list[list[Action]] = []
     for positions in groups.values():
         steps = [action for action in inner if touched(action) & {names[position] for position in positions}]
         if stuttering:
@@ -2078,10 +2088,12 @@ def imported_reduction(
         parts.append((positions, classes))
         # A shadow only tells the classes apart, and the clause that takes the changes of the reaction makes the actual step.
         stepping.append([action for action in steps if id(action) not in labeled and action in inner_steps] if classes else [])
+        casting.append([action for action in steps if id(action) in labeled] if classes else [])
     if all(len(set(classes.values())) == len(classes) for _, classes in parts):
         return None
     outside = [position for position, name in enumerate(names) if name not in inside]
-    return Reduction(parts, outside, inside - observed, stepping, stuttering)
+    reactions = {id(shadow): [action for action in reacting if casts(shadow, action)] for shadow in shadowing}
+    return Reduction(parts, outside, inside - observed, stepping, stuttering, casting, reactions)
 
 
 def part_classes(
@@ -2665,7 +2677,7 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
             home = classes[part]
             parents: dict[tuple, tuple[tuple, Action] | None] = {part: None}
             inert: dict[tuple, list[tuple[Action, tuple]]] = {}
-            leaving: dict[int, tuple[tuple, Action, tuple]] = {}
+            leaving: dict[object, tuple[tuple, Action, tuple]] = {}
             queue = deque([part])
             while queue:
                 current = queue.popleft()
@@ -2673,8 +2685,12 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
                 for position, value in zip(places, current):
                     config[position] = value
                 inert[current] = []
-                for action, successor in successors(tuple(config), stuttering.steps[number]):
+                for action, successor in successors(tuple(config), [*stuttering.steps[number], *stuttering.shadows[number]]):
                     target = tuple(successor[position] for position in places)
+                    if id(action) in stuttering.reactions:
+                        # A value of the class that a hidden step reaches can take an imported event that a reaction answers.
+                        leaving.setdefault((PASSING, id(action), classes[target]), (current, action, target))
+                        continue
                     if classes[target] != home:
                         leaving.setdefault(classes[target], (current, action, target))
                         continue
@@ -2808,8 +2824,10 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
                             changed[position] = value
                         source = tuple(changed)
                         before.append(Move(positions[id(step)], source, chosen_of(step, opening, stepping)))
-                    if not follow(config, action, source, before, queue):
-                        return False
+                    # A shadow stands for the clauses that take the changes of the reactions, which make the actual steps.
+                    for taken in stuttering.reactions.get(id(action), [action]):
+                        if not follow(config, taken, source, before, queue):
+                            return False
         return True
 
     def restart(chosen: list[tuple]) -> None:

@@ -6141,6 +6141,36 @@ class CompositionTest(unittest.TestCase):
         self.assertNotIn("ASSERTION_FAILED", [kind for kind, _ in self.kinds(text, middle)])
         self.assertIn("ASSERTION_FAILED", [kind for kind, _ in self.kinds(text.replace(" & Shut", ""), middle)])
 
+    def test_a_hidden_value_from_which_a_reacted_event_happens_keeps_the_reaction(self):
+        suspended = MEMBERS.replace("Member in {Normal, Suspended} => Member' = Withdrawn", "Member = Suspended => Member' = Withdrawn")
+        text = ALARMED + "Badge : {Clear, Flagged} init Clear cyclic\nBadge.Reset @Guard {\n    Badge = Flagged => Badge' = Clear\n    else reject\n}\n"
+        text += "on Member.Withdraw {\n    => Badge' = Flagged\n}\nprop flagged: reachable Badge = Flagged & Alarm = On\n"
+        module = self.parse(text, suspended)
+        with mock.patch("pdl.checks.imported_reduction", return_value=None):
+            plain = [(f.kind, f.message) for f in unraced(check(module))]
+        # A normal and a suspended member share a class, and only the suspended one withdraws, which flags the badge.
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 12):
+            reduced = [(f.kind, f.message) for f in unraced(check(module))]
+            system = analyze(module).system
+        assert system is not None
+        self.assertEqual(reduced, plain)
+        self.assertEqual(len(system.seen), 12)
+
+    def test_a_reaction_of_an_imported_file_keeps_the_event_that_it_answers_apart(self):
+        (self.root / "badged.pdl").write_text(BADGED.replace("module main", "module badged"), encoding="utf-8")
+        self.parse(BADGED)
+        text = 'module outer\nimport "badged.pdl"\nprop flagged: reachable Badge = Flagged\nprop clears: always Badge = Flagged => can Badge = Clear\n'
+        module = parse_module(text, self.root / "outer.pdl")
+        with mock.patch("pdl.checks.imported_reduction", return_value=None):
+            plain = [(f.kind, f.message) for f in unraced(check(module))]
+        # The badge leaves the group of the member, the gate, and the alarm, which then count once for each class.
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 6):
+            reduced = [(f.kind, f.message) for f in unraced(check(module))]
+            system = analyze(module).system
+        assert system is not None
+        self.assertEqual(reduced, plain)
+        self.assertEqual(len(system.seen), 6)
+
     def test_a_module_that_imports_a_reaction_takes_it_too(self):
         (self.root / "badged.pdl").write_text(BADGED.replace("module main", "module badged"), encoding="utf-8")
         self.parse(BADGED)
