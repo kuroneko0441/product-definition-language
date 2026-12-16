@@ -510,8 +510,38 @@ def machine_names(machine: Machine) -> set[str]:
     return clause_names(machine) | set(machine.counter_bounds.values())
 
 
-def module_names(module: Module, machines: list[Machine]) -> set[str]:
-    formulas = [condition for rule in module.rules for condition in rule.conditions]
+def checks_triple(index: Index, actor: str, action: str, resource: str) -> bool:
+    """Tells whether the coverage check reads the rules of a combination of actor, action, and entity."""
+    return (
+        actor in index.internal_actors
+        and action in index.actions
+        and resource in index.guarded_resources
+        and index.applies(action, actor, resource)
+    )
+
+
+def checked_triples(index: Index) -> Iterator[tuple[str, str, str]]:
+    for triple in product(sorted(index.internal_actors), sorted(index.actions), sorted(index.guarded_resources)):
+        if checks_triple(index, *triple):
+            yield triple
+
+
+def settle_imported_rules(module: Module) -> tuple[set[tuple[str, str, str]], list[Rule]]:
+    """Returns the combinations that an imported file checks with the same rules, and the rules of every other combination."""
+    others = [(Index(imported), {id(rule) for rule in imported.rules}) for imported in module.closures.values()]
+    settled: set[tuple[str, str, str]] = set()
+    kept = {id(rule) for rule in module.rules if not module.imported(rule.line)}
+    for triple in checked_triples(Index(module)) if others else ():
+        matching = {id(rule) for rule in module.rules if rule_matches(rule, *triple)}
+        if any(checks_triple(other, *triple) and matching <= rules for other, rules in others):
+            settled.add(triple)
+        else:
+            kept |= matching
+    return settled, [rule for rule in module.rules if id(rule) in kept]
+
+
+def module_names(module: Module, machines: list[Machine], rules: list[Rule]) -> set[str]:
+    formulas = [condition for rule in rules for condition in rule.conditions]
     formulas += [item.formula for item in (*module.invariants, *module.premises, *module.assertions) if not module.imported(item.line)]
     formulas += [condition for scenario in module.scenarios for condition in scenario.given]
     names = formula_names(formulas).union(*(machine_names(machine) for machine in machines))
@@ -540,7 +570,8 @@ def without_unread_imports(module: Module) -> Module:
             taken.add(machine.name)
             candidates.append(machine)
     requests = [request for request in module.requests if module.imported(request.line)]
-    names = module_names(module, own)
+    settled, rules = settle_imported_rules(module)
+    names = module_names(module, own, rules)
     kept: set[int] = set()
     included: set[str] = set()
     files: set[Path | None] = {None}
@@ -571,7 +602,9 @@ def without_unread_imports(module: Module) -> Module:
     premises = [premise for premise in module.premises if module.locate(premise.line)[0] in files]
     requests = [request for request in module.requests if not module.imported(request.line) or id(request) in kept]
     entities = {machine.name: machine.entity for machine in module.machines}
-    return replace(module, machines=machines, requests=requests, constants=constants, premises=premises, machine_entities=entities)
+    return replace(
+        module, machines=machines, requests=requests, constants=constants, premises=premises, machine_entities=entities, settled=settled
+    )
 
 
 def premise_holes(module: Module, premises: list[Premise]) -> list[Finding]:
@@ -852,7 +885,7 @@ def linked(index: Index, first: str, second: str) -> bool:
 
 
 def check_computed(
-    derivation: Derivation, computed: dict[str, Derivation], machines: dict[str, str], index: Index
+    derivation: Derivation, computed: dict[str, Derivation], machines: dict[str, str], variables: set[str], index: Index
 ) -> list[Finding]:
     findings = []
     name = derivation.name
@@ -877,11 +910,13 @@ def check_computed(
             owner = machines[source]
             if not owner:
                 continue
+        elif source in variables:
+            continue
         elif owner not in index.entities:
             findings.append(
                 Finding(
                     "UNDEFINED",
-                    f"source {source} of {name} is not an entity, a field, a computed value, or a machine",
+                    f"source {source} of {name} is not an entity, a field, a computed value, a machine, or an enum",
                     derivation.line,
                     subject=(name, source),
                 )
@@ -909,7 +944,10 @@ def check_views(module: Module, index: Index) -> list[Finding]:
     # Expansion renames each copy of a machine of an entity to <instance>.<machine>, and a source names the machine.
     machines = {machine.name.rpartition(".")[2]: machine.entity for machine in index.machines.values()}
     machines = {**module.machine_entities, **machines}
-    for derivation in module.derivations:
+    # An enum is also one variable of the product definition, so like a machine of no entity it needs no link.
+    variables = {enum.name for enum in module.enums}
+    # The file that declares a computed value reports its holes, and the importing module only reads it as a source.
+    for derivation in (derivation for derivation in module.derivations if not module.imported(derivation.line)):
         enum = index.enums.get(derivation.source)
         if derivation.entity not in index.entities:
             findings.append(
@@ -921,7 +959,7 @@ def check_views(module: Module, index: Index) -> list[Finding]:
                 )
             )
         if derivation.type:
-            findings.extend(check_computed(derivation, computed, machines, index))
+            findings.extend(check_computed(derivation, computed, machines, variables, index))
             continue
         if enum is None:
             findings.append(
@@ -1021,7 +1059,7 @@ def check_actions(module: Module, index: Index) -> list[Finding]:
 
 def check_rules(module: Module, index: Index) -> list[Finding]:
     findings = []
-    for rule in module.rules:
+    for rule in (rule for rule in module.rules if not module.imported(rule.line)):
         triple = (rule.actor, rule.action, rule.resource)
         for kind, value, allowed in (
             ("actor", rule.actor, index.action_actors.get(rule.action)),
@@ -1053,11 +1091,9 @@ def check_rules(module: Module, index: Index) -> list[Finding]:
 
 def check_permissions(module: Module, index: Index) -> list[Finding]:
     findings = []
-    triples = product(
-        sorted(index.internal_actors), sorted(index.actions), sorted(index.guarded_resources)
-    )
-    for actor, action, resource in triples:
-        if not index.applies(action, actor, resource):
+    for actor, action, resource in checked_triples(index):
+        # The imported file that checks the same rules of a combination reports its holes.
+        if (actor, action, resource) in module.settled:
             continue
         outcomes = triple_outcomes(module, index, actor, action, resource)
         label = f"{actor} {action} {resource}"

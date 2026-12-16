@@ -1,12 +1,11 @@
 """Markdown rendering of a hole-free module."""
 
-from itertools import product
-
 from .checks import (
     Finding,
     Index,
     achieved,
     base_type,
+    checked_triples,
     guard_enums,
     row_entities,
     rule_matches,
@@ -354,7 +353,11 @@ def render_holders(module: Module, labels: dict[str, str], names: Names, languag
 def render_views(module: Module, labels: dict[str, str], names: Names, language: str) -> list[str]:
     lines: list[str] = []
     for key, computed in (("derivations", False), ("computed", True)):
-        group = [derivation for derivation in module.derivations if bool(derivation.type) == computed]
+        group = [
+            derivation
+            for derivation in module.derivations
+            if bool(derivation.type) == computed and not module.imported(derivation.line)
+        ]
         if not group:
             continue
         lines += [f"## {labels[key]}", ""]
@@ -440,30 +443,28 @@ def render_permissions(
     language: str,
     summary: bool,
 ) -> list[str]:
-    if not module.rules:
-        return []
-    lines: list[str] = []
+    own = [rule for rule in module.rules if not module.imported(rule.line)]
     if not summary:
+        if not own:
+            return []
         lines = [f"## {labels['rules']}", ""]
-        for rule in module.rules:
+        for rule in own:
             lines.append(f"- {sentence(rule, names, language)}{assumption_text(rule.assumes, module, labels)}")
             if rule.why:
                 lines.append(f"  - {labels['why']}: {rule.why}")
             lines += cited(rule.citation, labels)
         lines.append("")
         return lines
-    pairs = [
-        (action, resource)
-        for action, resource in product(sorted(index.actions), sorted(index.guarded_resources))
-        if any(index.applies(action, actor, resource) for actor in index.internal_actors)
-    ]
-    if pairs and index.internal_actors:
+    if not module.rules:
+        return []
+    # The document of the imported file that checks the same rules of a combination summarizes it.
+    triples = [triple for triple in checked_triples(index) if triple not in module.settled]
+    lines: list[str] = []
+    if triples:
         lines += [f"### {labels['matrix']}", "", labels["matrix_note"], ""]
-        for actor in sorted(index.internal_actors):
+        for actor in sorted({triple[0] for triple in triples}):
             entries = []
-            for action, resource in pairs:
-                if not index.applies(action, actor, resource):
-                    continue
+            for _, action, resource in (triple for triple in triples if triple[0] == actor):
                 outcomes = triple_outcomes(module, index, actor, action, resource)
                 if outcomes is None:
                     matching = [rule for rule in module.rules if rule_matches(rule, actor, action, resource)]

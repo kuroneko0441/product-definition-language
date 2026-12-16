@@ -62,7 +62,7 @@ const limit : 1..5 assuming limit_decided
 
 The declarations mean:
 
-- `import` merges the enums, entities, terms, declarations, unknowns, constants, scopes, machines, events without a machine, named conditions and paths, and `assume` statements of another file, resolved relative to the importing file. A cycle, a missing file, or a file that is not readable UTF-8 text is a syntax error. Each file sees everything that it imports, whatever order the importing module lists its imports in.
+- `import` merges the enums, entities, terms, declarations, unknowns, constants, scopes, machines, events without a machine, named conditions and paths, computed values, `permit` and `forbid` rules, and `assume` statements of another file, resolved relative to the importing file. A cycle, a missing file, or a file that is not readable UTF-8 text is a syntax error. Each file sees everything that it imports, whatever order the importing module lists its imports in.
 - An entity that the importing module and an imported file, or two imported files, each declare is one entity with the fields of every slice. The slices take the same `key`, or one of them takes none, and a field that two slices list has the same type and the same `fixed` or `var init` mark. The importing module adds its own fields and machines to an entity of a shared file this way, and its slice decides whether the entity is passive. Slices that disagree stay apart and are reported as `DUPLICATE` with the difference, and so is an entity that one file declares twice.
 - `term` names a concept that the product definition uses without modeling it.
 - `<Name> : {…}` declares an enum, which is a closed set of at least one value and a variable that holds one of them.
@@ -299,6 +299,12 @@ The statements mean:
 
 A combination of an internal actor, an action, and an entity that is not passive is a hole in every world of the conditions that no rule covers. The language never reads silence as permission, because its purpose is to find the cases that the writer did not think of.
 
+The rules of an imported file cover the combinations of the importing module like its own rules:
+
+- A combination that an imported file also checks with every rule that matches it belongs to that file. The importing module reports no finding about it, and its generated document lists neither the imported rules nor the combination.
+- A combination that only the importing module checks, such as an imported action on an entity of the module or an imported combination that a rule of the module also matches, is checked with every matching rule, imported or not. The checks include the imported machines that those imported rules read.
+- The findings about an imported rule itself, such as an undefined name, belong to the file that declares it.
+
 A permission names something that an account may do, and an actor is a role that grants permissions:
 
 ```
@@ -398,7 +404,9 @@ The statements mean:
 - `derive … from <Enum> mixed <Value>` defines a status of an entity that is computed from the enum values of its linked rows. The status takes the given extra value when the rows differ.
 - `derive … : <Type> from <sources>` declares a value of an entity that is computed and not stored. It names the type and the entities, fields, machines, and other computed values that the value is computed from.
 - The type of a computed value is a built-in type, an enum, or an entity, with `?` for a value that can be absent.
-- A source of a computed value is linked to the entity by a field in either direction. A machine of an entity is linked through that entity, and a machine that belongs to no entity needs no link.
+- A source of a computed value is linked to the entity by a field in either direction. A machine of an entity is linked through that entity, and a machine that belongs to no entity and an enum need no link.
+- A source names one link. A value that reads a field two links away names a computed value of the entity in between, which states that link in turn.
+- A computed value that the module imports is a source like its own. The file that declares it reports its findings, and the generated document of the importing module shows its label without listing it.
 - `screen <Name> of <Entity> shows <items> @<openers>` inside a module is the earlier form of a screen. The compiler still accepts it and reports `DEPRECATED`, because a screen belongs in a design file.
 
 A computed value states its inputs and never its calculation, because calculation logic is outside the scope of the language.
