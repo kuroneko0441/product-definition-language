@@ -193,6 +193,66 @@ def source_states(condition: Formula, machine: Machine) -> list[str] | None:
     return None
 
 
+def specialized(formula: Formula, machine: Machine, state: str) -> Formula | bool:
+    """Returns the formula with every read of the machine itself, bare or through this, decided by the state that the clause leaves."""
+    own = (machine.name, f"{THIS}.{machine.name}")
+    if isinstance(formula, Atom) and formula.operator in ("=", "!="):
+        for read, value in ((formula.left, formula.right), (formula.right, formula.left)):
+            if read in own and value in machine.states:
+                return (value == state) == (formula.operator == "=")
+        return formula
+    if isinstance(formula, InSet):
+        if formula.left in own and set(formula.values) <= set(machine.states):
+            return state in formula.values
+        return formula
+    if isinstance(formula, Not):
+        inner = specialized(formula.operand, machine, state)
+        return (not inner) if isinstance(inner, bool) else Not(inner)
+    if isinstance(formula, (And, Or)):
+        deciding = isinstance(formula, Or)
+        parts = [specialized(operand, machine, state) for operand in formula.operands]
+        if any(part is deciding for part in parts):
+            return deciding
+        kept = [part for part in parts if not isinstance(part, bool)]
+        if not kept:
+            return not deciding
+        return kept[0] if len(kept) == 1 else type(formula)(kept)
+    if isinstance(formula, Implies):
+        premise = specialized(formula.premise, machine, state)
+        conclusion = specialized(formula.conclusion, machine, state)
+        if premise is False or conclusion is True:
+            return True
+        if premise is True:
+            return conclusion
+        if conclusion is False:
+            return Not(premise) if not isinstance(premise, bool) else not premise
+        assert not isinstance(premise, bool) and not isinstance(conclusion, bool)
+        return Implies(premise, conclusion)
+    if isinstance(formula, (ForAll, Exists)):
+        # A scope and an enum hold at least one value, so a body that the state decides decides the quantifier.
+        body = specialized(formula.body, machine, state)
+        return body if isinstance(body, bool) else type(formula)(formula.variable, formula.enum, body)
+    if isinstance(formula, Count):
+        body = specialized(formula.body, machine, state)
+        if isinstance(body, bool):
+            return formula
+        return Count(formula.variable, formula.enum, body, formula.operator, formula.bound)
+    return formula
+
+
+def state_conditions(conditions: list[Formula], machine: Machine, state: str) -> list[Formula] | None:
+    """Returns the conditions of a clause in one source state, or None when they cannot hold there."""
+    kept = []
+    for condition in conditions:
+        decided = specialized(condition, machine, state)
+        if decided is False:
+            return None
+        if decided is not True:
+            assert not isinstance(decided, bool)
+            kept.append(decided)
+    return kept
+
+
 class Shorthand(NamedTuple):
     kind: str
     position: int
@@ -1093,9 +1153,15 @@ class Parser:
             sources = chosen if sources is None else [state for state in sources if state in chosen]
         placed = self.tags.setdefault((machine.name, block.event, clause.tag), []) if clause.tag else []
         actors = block.actors if clause.actors is None else clause.actors
+        # A condition that reads the machine itself holds in some source states only, so each state takes its own conditions.
+        by_state = {state: state_conditions(conditions, machine, state) for state in machine.states}
+        reads = any(held != conditions for held in by_state.values())
         if clause.kind != "move":
-            for state in ["*"] if sources is None else sources:
-                handling = Handling(clause.line, clause.kind, state, block.event, "", clause.assumes, conditions)
+            for state in ["*"] if sources is None and not reads else machine.states if sources is None else sources:
+                held = conditions if state == "*" else by_state.get(state, conditions)
+                if held is None:
+                    continue
+                handling = Handling(clause.line, clause.kind, state, block.event, "", clause.assumes, held)
                 handling.actors = actors if clause.kind == "accept" else []
                 machine.handlings.append(handling)
                 placed.append(handling)
@@ -1114,9 +1180,10 @@ class Parser:
         if "." in target:
             raise PdlSyntaxError(clause.line, f"a clause sets {machine.name} to a state, not to the value of {target}")
         for state in machine.states if sources is None else sources:
-            transition = Transition(
-                clause.line, state, target or state, block.event, actors, "", clause.assumes, conditions, clause.effects
-            )
+            held = by_state.get(state, conditions)
+            if held is None:
+                continue
+            transition = Transition(clause.line, state, target or state, block.event, actors, "", clause.assumes, held, clause.effects)
             transition.updates = updates
             transition.changes = clause.changes
             transition.stays = not target

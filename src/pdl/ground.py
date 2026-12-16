@@ -765,6 +765,8 @@ class Expander:
         environment: dict[str, Leaf] = {}
         if atom:
             environment[THIS] = Leaf("const", atom, machine.entity)
+            # A clause of the machine reads the machine by its bare name as the copy of its instance, as it reads a counter.
+            environment[machine.name] = Leaf("var", name, f"{machine.entity}.{machine.name}", tuple(machine.states))
             for counter in machine.counters:
                 values = tuple(str(number) for number in range(self.maximum(machine, counter) + 1))
                 environment[counter] = Leaf("var", prefix + counter, "counter", values)

@@ -346,9 +346,33 @@ class SeededHoleTest(unittest.TestCase):
         self.assertEqual(raised.exception.line, 2)
 
 
+INSTANCE_MACHINE = (
+    "module m\nactor A\nE key (id) passive { id: Text }\nscope E 2\nFlag : {On, Off}\n"
+    "M of E : {Open, Rejected, Done} init Open final {Done}\n"
+    "M.Reject @A {\nM = Open => M' = Rejected\nelse reject\n}\n"
+)
+
+
 class MachineTest(unittest.TestCase):
     def test_covered_machine_and_scenario_pass(self):
         self.assertEqual(blocking_kinds(COVERED_MACHINE), Counter())
+
+    def test_a_named_condition_that_reads_the_machine_through_this_reads_the_source_state(self):
+        text = INSTANCE_MACHINE + (
+            "pred revivable(r): !(r.M = Rejected & Flag = On)\n"
+            "M.Approve @A {\nM in {Open, Rejected} & revivable(this) => M' = Done\nM = Rejected & Flag = On => reject\n}\n"
+        )
+        self.assertEqual(blocking_kinds(text), Counter())
+        approve = [t for t in parse_module(text).machines[0].transitions if t.event == "Approve"]
+        self.assertEqual([(t.source, t.conditions) for t in approve], [("Open", []), ("Rejected", [Not(Atom("Flag", "=", "On"))])])
+
+    def test_a_guard_reads_the_machine_by_its_name_inside_parentheses(self):
+        text = INSTANCE_MACHINE + "M.Approve @A {\n(M = Open | Flag = On) & M != Done => M' = Done\nelse reject\n}\n"
+        self.assertEqual(blocking_kinds(text), Counter())
+        approve = [(t.source, t.conditions) for t in parse_module(text).machines[0].transitions if t.event == "Approve"]
+        self.assertEqual(approve, [("Open", []), ("Rejected", [Atom("Flag", "=", "On")])])
+        change = INSTANCE_MACHINE + "M.Close @A {\nM = Open => all e in E: M = Open & e != this => e.M' = Done\nelse reject\n}\n"
+        self.assertEqual(blocking_kinds(change)["UNDEFINED"], 0)
 
     def test_unreachable_trap_and_unhandled_states(self):
         text = (
