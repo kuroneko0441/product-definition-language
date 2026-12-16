@@ -7,7 +7,7 @@ The compiler reports the holes in a module, such as a state with no way out or a
 
 ```sh
 uv tool install git+ssh://git@github.com/kuroneko0441/product-definition-language           # the latest commit
-uv tool install git+ssh://git@github.com/kuroneko0441/product-definition-language@v0.12.0   # the release v0.12.0
+uv tool install git+ssh://git@github.com/kuroneko0441/product-definition-language@v0.12.1   # the release v0.12.1
 ```
 
 [CHANGELOG.md](CHANGELOG.md) lists the changes of each release.

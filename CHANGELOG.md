@@ -2,6 +2,12 @@
 
 This file records the notable changes of each release of the product definition language (PDL) compiler. Each release is tagged `v<version>` in the Git repository.
 
+## 0.12.1 - 2026-12-16
+
+This release fixes the following problem:
+
+- A module that imports the file declaring an entity and receives a slice of that entity through an import of an import now joins the slice, so a `derive` source or a guard reads the fields of the slice instead of reporting `UNDEFINED`.
+
 ## 0.12.0 - 2026-12-16
 
 This release adds the following features:
