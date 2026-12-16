@@ -25,6 +25,7 @@ from pdl.checks import (
     first_of_swaps,
     interchangeable,
     kind_level,
+    observation,
     open_worlds,
     stuttered,
     stuttering_classes,
@@ -5940,14 +5941,24 @@ class ImportedReductionTest(unittest.TestCase):
                 yield None, (*following[config[0]], config[2])
 
         starts = [("far", "no", "x"), ("near", "no", "y"), ("far", "no", "z")]
-        hidden = stuttering_classes([0, 1, 2], starts, [], set(), {2}, successors)
+        hidden = stuttering_classes([0, 1, 2], starts, [], lambda part: (), {2}, successors)
         self.assertEqual(len(hidden), 8)
         self.assertEqual(len(set(hidden.values())), 1)
-        shown = stuttering_classes([0, 1, 2], starts, [], {1}, {2}, successors)
+        shown = stuttering_classes([0, 1, 2], starts, [], lambda part: part[1], {2}, successors)
         self.assertEqual(len(set(shown.values())), 2)
         self.assertEqual(shown[("far", "no", "x")], shown[("near", "no", "y")])
         with mock.patch("pdl.checks.SYSTEM_LIMIT", 2):
-            self.assertEqual(stuttering_classes([0, 1, 2], starts, [], {1}, {2}, successors), {})
+            self.assertEqual(stuttering_classes([0, 1, 2], starts, [], lambda part: part[1], {2}, successors), {})
+
+    def test_imported_values_that_the_module_compares_alike_share_a_label(self):
+        checking = Atom("Member", "!=", "Withdrawn")
+        label = observation([0, 1], ["Member", "Gate", "Alarm"], [checking, InSet("Gate", ["Open"])], {"Member", "Gate"})
+        self.assertEqual(label(("Normal", "Open")), label(("Suspended", "Open")))
+        self.assertNotEqual(label(("Normal", "Open")), label(("Withdrawn", "Open")))
+        # A comparison with a value outside the part shows the value itself.
+        outside = observation([0, 1], ["Member", "Gate", "Alarm"], [Atom("Member", "=", "Alarm")], {"Member"})
+        self.assertNotEqual(outside(("Normal", "Open")), outside(("Suspended", "Open")))
+        self.assertEqual(outside(("Normal", "Open")), outside(("Normal", "Closed")))
 
     def test_fixed_values_that_no_statement_names_count_once_for_each_way_they_compare(self):
         text = "module lamps\nactor Clerk\nKind : {A, B, C, D}\n"

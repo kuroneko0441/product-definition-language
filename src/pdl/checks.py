@@ -1692,16 +1692,82 @@ class Reduction:
         return tuple(config[position] for position in self.outside), tuple(classes)
 
 
-def observed_names(module: Module) -> set[str]:
-    """Returns the names that the statements of a module read outside the clauses of its machines and events."""
+def observed_formulas(module: Module) -> list[Formula]:
+    """Returns the formulas that the statements of a module read outside the clauses of its machines and events."""
     formulas = [item.formula for item in (*module.invariants, *module.assertions)]
     formulas += [premise.formula for premise in module.premises if not module.imported(premise.line)]
-    formulas += [condition for scenario in module.scenarios for condition in scenario.given]
-    names = {term for formula in formulas for term in terms(formula)}
+    return formulas + [condition for scenario in module.scenarios for condition in scenario.given]
+
+
+def observed_names(module: Module) -> set[str]:
+    """Returns the names that the statements of a module read outside the clauses of its machines and events."""
+    names = {term for formula in observed_formulas(module) for term in terms(formula)}
     names |= {scenario.machine for scenario in module.scenarios}
     for scenario in module.joint_scenarios:
         names |= {*scenario.start, *scenario.expect}
     return names
+
+
+def observation(positions: list[int], names: list[str], formulas: list[Formula], read: set[str]) -> Callable[[tuple], tuple]:
+    """Returns what the formulas can tell of the values at the positions: whether each comparison of only those values holds, and the values that the rest reads.
+
+    A comparison with a value outside the positions or a quantified variable, and a name that is read without a comparison, show the value itself.
+    """
+    inside = {names[position]: number for number, position in enumerate(positions)}
+    plain: set[str] = set()
+    compared: list[Atom | InSet] = []
+    keys: set[tuple] = set()
+
+    def visit(formula: Formula, bound: frozenset[str]) -> None:
+        if isinstance(formula, (Atom, InSet)):
+            sides = [formula.left, formula.right] if isinstance(formula, Atom) else [formula.left]
+            mine = [side for side in sides if side in inside]
+            if not mine:
+                return
+            if any(side in bound or (side in names and side not in inside) for side in sides):
+                plain.update(mine)
+                return
+            key = (formula.left, formula.operator, formula.right) if isinstance(formula, Atom) else (formula.left, tuple(formula.values))
+            if key not in keys:
+                keys.add(key)
+                compared.append(formula)
+        elif isinstance(formula, (Not, Can, Eventually)):
+            visit(formula.operand, bound)
+        elif isinstance(formula, (And, Or)):
+            for operand in formula.operands:
+                visit(operand, bound)
+        elif isinstance(formula, Implies):
+            visit(formula.premise, bound)
+            visit(formula.conclusion, bound)
+        elif isinstance(formula, (ForAll, Exists, Count)):
+            if isinstance(formula, Count) and formula.bound in inside:
+                plain.add(formula.bound)
+            visit(formula.body, bound | {formula.variable})
+        else:
+            assert_never(formula)
+
+    for formula in formulas:
+        visit(formula, frozenset())
+    named = {side for atom in compared for side in ([atom.left, atom.right] if isinstance(atom, Atom) else [atom.left])}
+    plain |= (read & inside.keys()) - named
+    shown = sorted(inside[name] for name in plain)
+
+    def label(part: tuple) -> tuple:
+        assignment = {name: part[number] for name, number in inside.items()}
+        values = tuple(part[number] for number in shown)
+        held = []
+        for atom in compared:
+            if isinstance(atom, InSet):
+                held.append(assignment.get(atom.left, atom.left) in atom.values)
+                continue
+            left, right = assignment.get(atom.left, atom.left), assignment.get(atom.right, atom.right)
+            if atom.operator in ORDERINGS:
+                held.append(is_number(left) and is_number(right) and ORDERINGS[atom.operator](int(left), int(right)))
+            else:
+                held.append((left == right) == (atom.operator == "="))
+        return values, tuple(held)
+
+    return label
 
 
 def refined(nodes: list[tuple], edges: dict[tuple, list[tuple]], labels: dict[tuple, tuple]) -> dict[tuple, int]:
@@ -1811,6 +1877,7 @@ def imported_reduction(
     successors: Callable[[tuple, list[Action]], Iterator[tuple[Action, tuple]]],
     read: Callable[[Action], set[str]],
     stuttering: bool = False,
+    formulas: Callable[[Action], list[Formula]] | None = None,
 ) -> Reduction | None:
     """Groups the imported parts of the configurations whose futures the module cannot tell apart, or returns None when it cannot.
 
@@ -1836,6 +1903,7 @@ def imported_reduction(
     if not inner or any(action.machine.split(".")[-1] in fair for action in inner):
         return None
     read_here = observed_names(module).union(*(read(action) for action in outer))
+    reading = [*observed_formulas(module), *(formula for action in outer for formula in (formulas(action) if formulas else []))]
     inside = set().union(*(touched(action) for action in inner))
     # A fixed value that only the assumptions of the start read tells no configuration apart once the start is chosen.
     inside |= {name for name in rigid if name not in read_here}
@@ -1869,7 +1937,8 @@ def imported_reduction(
     for positions in groups.values():
         steps = [action for action in inner if touched(action) & {names[position] for position in positions}]
         if stuttering:
-            classes = stuttering_classes(positions, starts, steps, shown, fixed, successors)
+            label = observation(positions, names, reading, read_here)
+            classes = stuttering_classes(positions, starts, steps, label, fixed, successors)
         else:
             classes = part_classes(positions, starts, steps, shown, successors)
         parts.append((positions, classes))
@@ -1919,11 +1988,11 @@ def stuttering_classes(
     positions: list[int],
     starts: list[tuple],
     steps: list[Action],
-    shown: set[int],
+    label: Callable[[tuple], tuple],
     fixed: set[int],
     successors: Callable[[tuple, list[Action]], Iterator[tuple[Action, tuple]]],
 ) -> dict[tuple, int]:
-    """Groups the values at the positions that the steps reach from the starts by the shown values that they can lead to, or returns no groups past the limit.
+    """Groups the values at the positions that the steps reach from the starts by the labels that they can lead to, or returns no groups past the limit.
 
     The steps never change a fixed value, so the values reached from each combination of fixed values are grouped on their own first.
     The groups of every combination then form one smaller graph, whose own grouping joins the alike groups of different combinations.
@@ -1935,9 +2004,6 @@ def stuttering_classes(
         for position, value in zip(positions, part):
             config[position] = value
         return tuple(config)
-
-    def label(part: tuple) -> tuple:
-        return tuple(value for position, value in zip(positions, part) if position in shown)
 
     kept = [number for number, position in enumerate(positions) if position in fixed]
     worlds: dict[tuple, list[tuple]] = {}
@@ -2404,6 +2470,9 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
     def reads(action: Action) -> set[str]:
         return {*reading[id(action)], *([action.machine] if action.machine else [])}
 
+    def conditions(action: Action) -> list[Formula]:
+        return [*action.guard, *action.after, *action.facts, *joint_facts[id(action)]]
+
     def chosen_of(action: Action, opening: list[dict[str, str]], assignment: dict[str, str]) -> tuple[tuple[str, str], ...]:
         read = set(action.free) | set(module.choices)
         return tuple(sorted((name, value) for name, value in {**opening[0], **assignment}.items() if name in read))
@@ -2601,7 +2670,11 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
         swaps = interchangeable(module, index) if rigid else {}
         chosen = [start for start in starts if first_of_swaps(start[len(start) - len(rigid) :], swaps)]
         # Imported events that change no value the module reads can still tell apart the classes of the first grouping.
-        stuttering = imported_reduction(module, names, rigid, actions, chosen, observed_mixed, successors, reads, True) if chosen else None
+        stuttering = (
+            imported_reduction(module, names, rigid, actions, chosen, observed_mixed, successors, reads, True, conditions)
+            if chosen
+            else None
+        )
         if stuttering is None and len(chosen) == len(starts):
             return findings + solved()
         restart(chosen)
