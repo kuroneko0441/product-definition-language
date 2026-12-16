@@ -2,7 +2,7 @@
 
 import operator
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, is_dataclass, replace
 from itertools import product
 from typing import assert_never
 
@@ -22,6 +22,7 @@ from .model import (
     Implies,
     InSet,
     Machine,
+    Mentions,
     Module,
     Not,
     Or,
@@ -1009,6 +1010,30 @@ class Definitions:
         )
 
 
+MENTIONS_SKIPPED = frozenset({"enums", "variables", "closures", "mentions"})
+
+
+def mentions(module: Module) -> Mentions:
+    """Collects every text that the statements of a module hold, keeping the values that an `in` lists as one set, and leaving out the value lists of enums."""
+    found = Mentions(set(), {})
+    stack: list[object] = [module]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            found.named.add(item)
+        elif isinstance(item, InSet):
+            for value in item.values:
+                found.listed.setdefault(value, set()).add(frozenset(item.values))
+            stack.append(item.left)
+        elif is_dataclass(item) and not isinstance(item, type):
+            stack.extend(getattr(item, entry.name) for entry in fields(item) if entry.name not in MENTIONS_SKIPPED)
+        elif isinstance(item, dict):
+            stack.extend([*item.keys(), *item.values()])
+        elif isinstance(item, (list, tuple, set, frozenset)):
+            stack.extend(item)
+    return found
+
+
 def expand(module: Module) -> tuple[Module, list[Problem]]:
     expander = Expander(module)
     templates = {machine.name: machine for machine in module.machines if machine.entity in expander.atoms}
@@ -1053,6 +1078,7 @@ def expand(module: Module) -> tuple[Module, list[Problem]]:
         ],
     )
     expanded.variables = list(expander.variables.values())
+    expanded.mentions = mentions(module)
     expanded.rigid = expander.rigid
     expanded.mutable = expander.mutable
     expanded.choices = [
