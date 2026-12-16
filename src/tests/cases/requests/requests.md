@@ -69,13 +69,13 @@ stateDiagram-v2
 
 ## 권한
 
-- 자세 편집 (EditPose)
+- 자세 편집
   - 필요한 곳: '경계 맞춤'
   - 부여하는 주체: Labeler
-- 자세 검수 (ReviewPose)
+- 자세 검수
   - 필요한 곳: '경계 맞춤', '사유 기록'
   - 부여하는 주체: Reviewer
-- 작업 재개 (ReopenTask)
+- 작업 재개
   - 필요한 곳: '선택 작업 재개'
   - 부여하는 주체: Reviewer
 

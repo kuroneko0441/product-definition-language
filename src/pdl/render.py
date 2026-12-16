@@ -373,8 +373,7 @@ def render_holders(module: Module, labels: dict[str, str], names: Names, languag
         return []
     lines = [f"## {labels['permissions']}", ""]
     for permission in permissions:
-        shown = names.show(permission.name)
-        lines.append(f"- {shown} ({permission.name})" if shown != permission.name else f"- {shown}")
+        lines.append(f"- {names.show(permission.name)}")
         if permission.why:
             lines.append(f"  - {labels['why']}: {permission.why}")
         places = []

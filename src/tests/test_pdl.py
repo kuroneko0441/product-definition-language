@@ -2279,7 +2279,7 @@ class TextAttributeTest(unittest.TestCase):
             "- 상태: 닫힘 [저장값: CLOSED], 열림 [저장값: OPENED]\n",
             "- 사건: 밀기\n  - 근거: 손님이 들어오려고 문을 민다.\n",
             f"- 위에 적은 경우가 아니면 다음 사건은 무시한다: '밀기', 'Shut'\n  - 근거: {DOOR_ELSE}\n",
-            "- 문 관리 권한 (EditDoor)\n  - 근거: 문을 직접 여는 계정에 준다.\n",
+            "- 문 관리 권한\n  - 근거: 문을 직접 여는 계정에 준다.\n",
         ):
             self.assertIn(part, korean)
         self.assertEqual(korean.count(DOOR_ELSE), 1)
@@ -4188,8 +4188,10 @@ class RequestTest(unittest.TestCase):
             korean,
         )
         self.assertIn("- 다른 사건이 변경: '선택 작업 재개' -> 대기\n", korean)
-        self.assertIn("- 자세 라벨 (PoseLabel)\n  - 필요한 곳: '꼭짓점 맞춤'\n", korean)
-        self.assertIn("- 작업 재개 (ReopenTask)\n  - 필요한 곳: '선택 작업 재개'\n", korean)
+        # The permission section shows the label of a permission without its identifier.
+        self.assertIn("- 자세 라벨\n  - 필요한 곳: '꼭짓점 맞춤'\n", korean)
+        self.assertNotIn("(PoseLabel)", korean)
+        self.assertIn("- 작업 재개\n  - 필요한 곳: '선택 작업 재개'\n", korean)
         english = render(module, check(module), "en")
         self.assertIn(
             "## Requests\n\n### BorderSnap\n\n경계를 가장 가까운 꼭짓점에 맞춘다.\n\n"
