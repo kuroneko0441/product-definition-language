@@ -136,6 +136,8 @@ class Change:
     condition: "Formula | None" = None
     # The further variables that the change binds with their entities, which its condition and its copied value read.
     others: list[tuple[str, str]] = field(default_factory=list)
+    # The line of the reaction clause that adds the change to an imported event, or 0 for a change of the clause itself.
+    line: int = 0
 
 
 @dataclass
@@ -167,6 +169,10 @@ class Transition:
     # Expansion splits a clause with undecided conditional changes into copies that share its line and differ in this number.
     variant: int = 0
     citation: str = ""
+    # The imported events without a machine that the clause applies in its step.
+    applies: list[str] = field(default_factory=list)
+    # The lines of the reactions whose changes the clause of an imported event takes in its step.
+    reacted: tuple[int, ...] = ()
 
     @property
     def actor(self) -> str:
@@ -200,6 +206,35 @@ class Request:
     why: str = ""
     parameters: list[Parameter] = field(default_factory=list)
     citation: str = ""
+    # Expansion copies each clause that takes the changes of a reaction once more without them, which the grouping of imported states reads.
+    shadows: list[Transition] = field(default_factory=list)
+
+
+@dataclass
+class Reaction:
+    """Changes that a module adds to the step of an event that it imports."""
+
+    line: int
+    # The machine of the event, or an empty string for an event without a machine.
+    machine: str
+    event: str
+    # Each clause holds its guard as conditions and its changes, and it names no state, actor, or else outcome.
+    clauses: list[Transition] = field(default_factory=list)
+
+    @property
+    def title(self) -> str:
+        return f"{self.machine}.{self.event}" if self.machine else self.event
+
+
+@dataclass
+class Refusal:
+    """A case in which a clause applies an imported event that refuses, so the step of the clause cannot happen."""
+
+    line: int
+    machine: str
+    event: str
+    applied: str
+    transition: Transition
 
 
 @dataclass
@@ -226,6 +261,8 @@ class Machine:
     state_stored: dict[str, str] = field(default_factory=dict)
     parameters: dict[str, list[Parameter]] = field(default_factory=dict)
     event_citations: dict[str, str] = field(default_factory=dict)
+    # Expansion copies each clause that takes the changes of a reaction once more without them, which the grouping of imported states reads.
+    shadows: list[Transition] = field(default_factory=list)
 
 
 @dataclass
@@ -451,6 +488,9 @@ class Module:
     assertions: list[Assertion] = field(default_factory=list)
     machines: list[Machine] = field(default_factory=list)
     requests: list[Request] = field(default_factory=list)
+    reactions: list[Reaction] = field(default_factory=list)
+    # The cases in which a clause applies an imported event that refuses, which expansion records for the checks.
+    refusals: list[Refusal] = field(default_factory=list)
     scenarios: list[Scenario] = field(default_factory=list)
     joint_scenarios: list[JointScenario] = field(default_factory=list)
     unknowns: list[Unknown] = field(default_factory=list)

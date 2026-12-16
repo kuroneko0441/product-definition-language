@@ -2279,7 +2279,7 @@ class TextAttributeTest(unittest.TestCase):
             "- 상태: 닫힘 [저장값: CLOSED], 열림 [저장값: OPENED]\n",
             "- 사건: 밀기\n  - 근거: 손님이 들어오려고 문을 민다.\n",
             f"- 위에 적은 경우가 아니면 다음 사건은 무시한다: '밀기', 'Shut'\n  - 근거: {DOOR_ELSE}\n",
-            "- 문 관리 권한 (EditDoor)\n  - 근거: 문을 직접 여는 계정에 준다.\n",
+            "- 문 관리 권한\n  - 근거: 문을 직접 여는 계정에 준다.\n",
         ):
             self.assertIn(part, korean)
         self.assertEqual(korean.count(DOOR_ELSE), 1)
@@ -4188,8 +4188,10 @@ class RequestTest(unittest.TestCase):
             korean,
         )
         self.assertIn("- 다른 사건이 변경: '선택 작업 재개' -> 대기\n", korean)
-        self.assertIn("- 자세 라벨 (PoseLabel)\n  - 필요한 곳: '꼭짓점 맞춤'\n", korean)
-        self.assertIn("- 작업 재개 (ReopenTask)\n  - 필요한 곳: '선택 작업 재개'\n", korean)
+        # The permission section shows the label of a permission without its identifier.
+        self.assertIn("- 자세 라벨\n  - 필요한 곳: '꼭짓점 맞춤'\n", korean)
+        self.assertNotIn("(PoseLabel)", korean)
+        self.assertIn("- 작업 재개\n  - 필요한 곳: '선택 작업 재개'\n", korean)
         english = render(module, check(module), "en")
         self.assertIn(
             "## Requests\n\n### BorderSnap\n\n경계를 가장 가까운 꼭짓점에 맞춘다.\n\n"
@@ -5997,6 +5999,195 @@ class ImportedReductionTest(unittest.TestCase):
         reduced, plain = self.compared(never)
         self.assertEqual([(f.kind, f.message) for f in reduced], [(f.kind, f.message) for f in plain])
         self.assertIn("UNREACHABLE", [f.kind for f in reduced])
+
+
+BADGED = ALARMED + """Badge : {Clear, Flagged} init Clear cyclic
+Badge.Reset @Guard {
+    Badge = Flagged => Badge' = Clear
+    else reject
+}
+on Member.Withdraw {
+    Gate = Open => Badge' = Flagged as flag
+}
+"""
+CLOSING = MEMBERS + """event CloseGate @Keeper {
+    Gate = Open => Gate' = Closed
+    else reject
+}
+"""
+CLOSED_ON_STOP = ALARMED.replace("Alarm = On => Alarm' = Off", "Alarm = On => Alarm' = Off & CloseGate")
+LOCKING = """Lock : {Unlocked, Locked} init Unlocked cyclic
+Lock.Unlock @Keeper {
+    Lock = Locked => Lock' = Unlocked
+    else reject
+}
+event LockGate @Keeper {
+    Lock = Unlocked => Lock' = Locked
+    else reject
+}
+"""
+LOCKED_ON_STOP = """module main
+import "members.pdl"
+actor Guard
+Alarm : {Off, On} init Off cyclic
+Alarm.Ring @Guard {
+    Alarm = Off & Lock = Unlocked => Alarm' = On
+    else reject
+}
+Alarm.Stop @Guard {
+    Alarm = On & Lock = Unlocked => Alarm' = Off & LockGate
+    else reject
+}
+prop locked_quiet: always Lock = Locked => Alarm = Off
+"""
+
+
+class CompositionTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def parse(self, text: str, members: str = MEMBERS) -> Module:
+        (self.root / "members.pdl").write_text(members, encoding="utf-8")
+        return parse_module(text, self.root / "main.pdl")
+
+    def kinds(self, text: str, members: str = MEMBERS) -> list[tuple[str, str]]:
+        return [(f.kind, f.message) for f in unraced(check(self.parse(text, members)))]
+
+    def test_a_reaction_changes_the_module_in_the_step_of_the_imported_event(self):
+        found = self.kinds(BADGED + "prop never_flagged: always Badge = Clear\n")
+        self.assertEqual(len(found), 1)
+        kind, message = found[0]
+        self.assertEqual(kind, "ASSERTION_FAILED")
+        self.assertIn("Gate: Open -> Member: Withdraw", message)
+        self.assertIn("Badge=Flagged", message)
+        # The reaction applies only when its guard holds before the step, so a closed gate keeps the badge clear.
+        self.assertEqual(self.kinds(BADGED + "prop gated: always Badge = Flagged => Member = Withdrawn\n"), [])
+
+    def test_the_imported_file_checks_its_event_without_the_reaction(self):
+        self.parse(BADGED)
+        self.assertEqual(unraced(check(parse_module(MEMBERS, self.root / "members.pdl"))), [])
+
+    def test_the_grouping_of_imported_states_keeps_the_findings_of_a_reaction(self):
+        text = BADGED + "prop never_flagged: always Badge = Clear\nprop flags_open: always Badge = Flagged & Alarm = Off => can Gate = Closed\n"
+        module = self.parse(text)
+        with mock.patch("pdl.checks.imported_reduction", return_value=None):
+            plain = [(f.kind, f.message) for f in check(module)]
+            full = analyze(module).system
+        reduced = [(f.kind, f.message) for f in check(module)]
+        self.assertEqual(reduced, plain)
+        system = analyze(module).system
+        assert system is not None and full is not None
+        # A suspended and a normal member lead to the same values, and the withdrawal that flags the badge tells both from a withdrawn member.
+        self.assertEqual((len(system.seen), len(full.seen)), (12, 16))
+        # Only a suspended member can withdraw here, so the shadows tell a normal member apart from a suspended one.
+        suspended = MEMBERS.replace("Member in {Normal, Suspended} => Member' = Withdrawn", "Member = Suspended => Member' = Withdrawn")
+        reduced = [(f.kind, f.message) for f in check(self.parse(text, suspended))]
+        with mock.patch("pdl.checks.imported_reduction", return_value=None):
+            plain = [(f.kind, f.message) for f in check(self.parse(text, suspended))]
+            full = analyze(self.parse(text, suspended)).system
+        self.assertEqual(reduced, plain)
+        system = analyze(self.parse(text, suspended)).system
+        assert system is not None and full is not None
+        self.assertEqual(len(system.seen), len(full.seen))
+
+    def test_changes_that_reactions_add_to_one_step_agree(self):
+        clashing = BADGED + "on Member.Withdraw {\n    => Badge' = Clear\n}\n"
+        found = self.kinds(clashing)
+        self.assertIn(("CONTRADICTION", "the changes that the reactions add to Withdraw set Badge to Clear and Flagged in one step"), found)
+
+    def test_a_reaction_names_an_imported_event(self):
+        own = BADGED + "on Badge.Reset {\n    => Alarm' = Off\n}\non Member.Vanish {\n    => Badge' = Clear\n}\n"
+        found = self.kinds(own)
+        self.assertIn(("UNDEFINED", "Badge.Reset belongs to the module, whose clauses set its machines with their own changes"), found)
+        self.assertIn(("UNDEFINED", "Member.Vanish that on names is not an event of an imported machine"), found)
+        refused = BADGED.replace("Badge' = Flagged as flag", "Gate' = Closed")
+        self.assertIn(
+            ("UNDEFINED", "Gate is refused, because machine Gate is imported and a module changes only the machines it declares"),
+            self.kinds(refused),
+        )
+
+    def test_a_reaction_only_adds_changes(self):
+        for body, message in (
+            ("Gate = Open => reject", "a reaction to Member.Withdraw only adds changes, so it takes no reject"),
+            ("else ignore", "a reaction to Member.Withdraw only adds changes, so it takes no else"),
+            ("=> Badge' = Flagged @Guard", "a reaction to Member.Withdraw happens in the step of that event, so its clauses name no actor"),
+            ("=> Badge' = Flagged & CloseGate", "a reaction to Member.Withdraw sets machines and var fields, so it sets no counter and applies no event"),
+        ):
+            with self.subTest(body=body), self.assertRaises(PdlSyntaxError) as raised:
+                self.parse(ALARMED + "Badge : {Clear, Flagged} init Clear cyclic\non Member.Withdraw {\n    " + body + "\n}\n")
+            self.assertEqual(raised.exception.message, message)
+
+    def test_a_clause_of_a_reaction_names_declared_unknowns(self):
+        assumed = BADGED.replace("Badge' = Flagged as flag", "Badge' = Flagged assuming badge_rule as flag")
+        self.assertIn(("UNDEFINED", "assumption badge_rule of the reaction to Member.Withdraw is not declared as unknown"), self.kinds(assumed))
+        declared = assumed + 'unknown value badge_rule { label "배지 규칙" source "회의록" provisional "표시" }\n'
+        self.assertEqual(self.kinds(declared), [("UNVERIFIED", "badge_rule is provisional and unverified")])
+
+    def test_an_applied_event_applies_the_events_that_it_applies(self):
+        (self.root / "base.pdl").write_text(
+            "module base\nactor Keeper\nLock : {Unlocked, Locked} init Unlocked cyclic\n"
+            "Lock.Unlock @Keeper {\n    Lock = Locked => Lock' = Unlocked\n    else reject\n}\n"
+            "event LockGate @Keeper {\n    Lock = Unlocked => Lock' = Locked\n    else reject\n}\n",
+            encoding="utf-8",
+        )
+        middle = MEMBERS.replace("module members\n", 'module members\nimport "base.pdl"\n').replace("actor Keeper\n", "")
+        middle += "event Shut @Keeper {\n    Gate = Open => Gate' = Closed & LockGate\n    else reject\n}\n"
+        text = ALARMED.replace("Alarm = On => Alarm' = Off", "Alarm = On & Gate = Open & Lock = Unlocked => Alarm' = Off & Shut")
+        text = text.replace("Alarm = Off & Gate = Open", "Alarm = Off & Gate = Open & Lock = Unlocked")
+        text += "prop locked_quiet: always Lock = Locked => Alarm = Off\n"
+        # The gate locks only in the step that stops the alarm, through the event that the applied event applies.
+        self.assertNotIn("ASSERTION_FAILED", [kind for kind, _ in self.kinds(text, middle)])
+        self.assertIn("ASSERTION_FAILED", [kind for kind, _ in self.kinds(text.replace(" & Shut", ""), middle)])
+
+    def test_a_module_that_imports_a_reaction_takes_it_too(self):
+        (self.root / "badged.pdl").write_text(BADGED.replace("module main", "module badged"), encoding="utf-8")
+        self.parse(BADGED)
+        outer = parse_module('module outer\nimport "badged.pdl"\nprop never_flagged: always Badge = Clear\n', self.root / "outer.pdl")
+        self.assertEqual([f.kind for f in unraced(check(outer))], ["ASSERTION_FAILED"])
+
+    def test_a_clause_applies_an_imported_event_in_its_step(self):
+        locking = MEMBERS + LOCKING
+        self.assertEqual(self.kinds(LOCKED_ON_STOP, locking), [])
+        # The imported file checks the event on its own, where it can lock the gate while the alarm rings.
+        self.assertEqual(unraced(check(parse_module(locking, self.root / "members.pdl"))), [])
+        # A module that does not apply the event lets it happen on its own, so the gate can lock while the alarm rings.
+        found = self.kinds(LOCKED_ON_STOP.replace(" & LockGate", ""), locking)
+        self.assertEqual(found, [("ASSERTION_FAILED", "assertion locked_quiet fails after: Alarm: Ring -> LockGate (Alarm=On, Lock=Locked)")])
+        self.assertIn(
+            ("UNDEFINED", "LockGate that the clause applies is not an event without a machine"),
+            self.kinds(LOCKED_ON_STOP, locking.replace("event LockGate", "event Unused")),
+        )
+
+    def test_an_applied_event_that_refuses_contradicts_the_clause(self):
+        found = self.kinds(CLOSED_ON_STOP, CLOSING)
+        self.assertEqual(found[0], ("CONTRADICTION", "the clause of Alarm.Stop applies CloseGate, which refuses when Alarm=On, Gate=Closed"))
+        # The alarm cannot stop once the gate closes, because the gate closes only when the alarm stops.
+        self.assertEqual([kind for kind, _ in found[1:]], ["TRAP"])
+
+    def test_a_clause_applies_an_event_of_another_file_without_parameters(self):
+        own = ALARMED + "event Hush @Guard {\n    => Alarm' = Off\n}\nAlarm.Calm @Guard {\n    Alarm = On => Hush\n    else reject\n}\n"
+        self.assertIn(
+            ("UNDEFINED", "Hush belongs to the file of the clause, which sets what the event sets with its own changes"), self.kinds(own)
+        )
+        chosen = CLOSING.replace("event CloseGate @Keeper", "Reason : {Rain, Wind}\nevent CloseGate(r in Reason) @Keeper")
+        self.assertIn(
+            ("UNDEFINED", "CloseGate that the clause applies takes parameters, which a clause cannot give"), self.kinds(CLOSED_ON_STOP, chosen)
+        )
+        with self.assertRaises(PdlSyntaxError) as raised:
+            self.parse(ALARMED.replace("Alarm = On => Alarm' = Off", "Alarm = On => Gate.Open"))
+        self.assertEqual(raised.exception.message, "a clause applies an event without a machine by its name, not Gate.Open")
+
+    def test_the_document_lists_the_reactions_and_the_applied_events(self):
+        tagged = BADGED + 'text {\n    Member.Withdraw.flag why "탈퇴하면 표시한다." source "회원 규칙 8절"\n}\n'
+        module = self.parse(tagged)
+        document = render(module, check(module))
+        self.assertIn("## 가져온 사건의 반응", document)
+        self.assertIn("### Member의 'Withdraw'\n\n- Gate가 'Open'일 때 다음을 변경한다: Badge = Flagged.\n  - 근거: 탈퇴하면 표시한다.\n  - 출처: 회원 규칙 8절", document)
+        self.assertIn("- 다른 사건이 변경: Member의 'Withdraw' -> Flagged", document)
+        applied = self.parse(CLOSED_ON_STOP, CLOSING)
+        self.assertIn("(함께 적용하는 사건: 'CloseGate')", render(applied, check(applied)))
 
 
 if __name__ == "__main__":

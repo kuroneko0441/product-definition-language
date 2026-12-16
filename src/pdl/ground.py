@@ -6,6 +6,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 from itertools import product
 from typing import assert_never
 
+from .compose import apply_events
 from .model import (
     And,
     Atom,
@@ -643,6 +644,9 @@ class Expander:
 
     def bindings(self, change: Change, environment: dict[str, Leaf]) -> list[dict[str, Leaf]]:
         """Returns the environment of each combination of instances that the variables of a change for every instance name."""
+        # A change of a reaction that names no instance variable sets one variable when its condition holds.
+        if not change.variable:
+            return [environment]
         bound = [(change.variable, change.entity), *change.others]
         for _, entity in bound:
             if entity not in self.atoms:
@@ -660,10 +664,11 @@ class Expander:
         certain: list[Assignment] = []
         choices: list[Choice] = []
         for change in transition.changes:
+            line = change.line or transition.line
             try:
                 for inner in self.bindings(change, environment):
-                    cases, whole = self.change(change.path, change.value, inner, transition.line)
-                    condition = truth(True) if change.condition is None else self.expand(change.condition, inner, transition.line)
+                    cases, whole = self.change(change.path, change.value, inner, line)
+                    condition = truth(True) if change.condition is None else self.expand(change.condition, inner, line)
                     holds = decided(condition)
                     if holds is False:
                         continue
@@ -677,7 +682,7 @@ class Expander:
                     alternatives = [(conjunction([*outer, *conditions]), [assignment]) for conditions, assignment in cases]
                     choices.append(Choice(alternatives, (truth(True) if holds else condition) if whole else None))
             except ExpansionError as error:
-                self.problems.append(("UNDEFINED", str(error), transition.line, (*owner, *error.subject)))
+                self.problems.append(("UNDEFINED", str(error), line, (*owner, *error.subject)))
         return certain, choices
 
     def values_at(self, name: str) -> list[str] | None:
@@ -819,6 +824,7 @@ class Expander:
                 for transition in machine.transitions
                 for copy in self.transitions(machine, transition, environment, prefix)
             ],
+            shadows=self.shadows(machine, machine.transitions, environment, prefix),
             handlings=[
                 copy
                 for handling in machine.handlings
@@ -826,10 +832,26 @@ class Expander:
             ],
         )
 
+    def shadows(self, machine: Machine, transitions: list[Transition], environment: dict[str, Leaf], prefix: str) -> list[Transition]:
+        """Returns the copies of the clauses that take the changes of a reaction, expanded once more without those changes."""
+        noted = len(self.problems)
+        shadows = [
+            copy
+            for transition in transitions
+            if transition.reacted
+            for copy in self.transitions(
+                machine, replace(transition, changes=[change for change in transition.changes if not change.line], reacted=()), environment, prefix
+            )
+        ]
+        # The copies with the changes report every problem of the clause already.
+        del self.problems[noted:]
+        return shadows
+
     def request(self, request: Request) -> Request:
         stand_in = Machine(request.line, request.name)
         return replace(
             request,
+            shadows=self.shadows(stand_in, request.transitions, {}, ""),
             transitions=[copy for transition in request.transitions for copy in self.transitions(stand_in, transition, {}, "")],
             handlings=[copy for handling in request.handlings for copy in self.handlings("", handling, {}, (request.name,))],
         )
@@ -999,8 +1021,15 @@ class Definitions:
 
         return replace(
             module,
-            machines=[replace(item, transitions=conditioned(item.transitions), handlings=conditioned(item.handlings)) for item in module.machines],
-            requests=[replace(item, transitions=conditioned(item.transitions), handlings=conditioned(item.handlings)) for item in module.requests],
+            machines=[
+                replace(item, transitions=conditioned(item.transitions), handlings=conditioned(item.handlings), shadows=conditioned(item.shadows))
+                for item in module.machines
+            ],
+            requests=[
+                replace(item, transitions=conditioned(item.transitions), handlings=conditioned(item.handlings), shadows=conditioned(item.shadows))
+                for item in module.requests
+            ],
+            refusals=[replace(item, transition=conditioned([item.transition])[0]) for item in module.refusals],
             rules=[replace(item, conditions=[self.formula(condition) for condition in item.conditions]) for item in module.rules],
             invariants=[replace(item, formula=self.formula(item.formula)) for item in module.invariants],
             premises=[replace(item, formula=self.formula(item.formula)) for item in module.premises],
@@ -1084,4 +1113,5 @@ def expand(module: Module) -> tuple[Module, list[Problem]]:
     expanded.choices = [
         chosen_variable(owner, event, parameter.name) for (owner, event), read in expander.choices.items() for parameter, _ in read
     ]
+    expanded = apply_events(expanded, expander.problems)
     return definitions.module(expanded), expander.problems

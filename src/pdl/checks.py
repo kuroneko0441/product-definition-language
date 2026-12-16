@@ -8,6 +8,7 @@ from itertools import combinations, islice, product
 from pathlib import Path
 from typing import assert_never
 
+from .compose import applied_names, attach_reactions, cause_of, same_file
 from .ground import NONE, chosen_variable, expand, mentions, quantifiers, terms
 from .kernel import Action, Assign, Increase, Update
 from .solver import Block, TransitionSystem, Undecided, conflicting_laws, find_bound_world, find_world
@@ -53,6 +54,8 @@ ORDERINGS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operat
 ENUMERATION_LIMIT = 20000
 SAMPLE_LIMIT = 6
 SYSTEM_LIMIT = 100000
+# The first member of a node that stands for a step of a shadow, which no configuration part holds.
+PASSING = "passing"
 # Levels let a product definition with open questions still show that its defined part is consistent and covers every case.
 LEVELS = ("poc", "logical", "usable", "confirmed")
 DEFAULT_LEVEL = "usable"
@@ -567,6 +570,7 @@ def changed_names(owner: Machine | Request) -> set[str]:
 
 def without_unread_imports(module: Module) -> Module:
     """Returns the module with only the imported machines, events, and constants that bear on what it reads, and the assumptions of their files."""
+    module = attach_reactions(module)
     own = [machine for machine in module.machines if not module.imported(machine.line)]
     taken = {machine.name for machine in own}
     candidates = []
@@ -577,6 +581,9 @@ def without_unread_imports(module: Module) -> Module:
     requests = [request for request in module.requests if module.imported(request.line)]
     settled, rules = settle_imported_rules(module)
     names = module_names(module, own, rules)
+    # The imported event that a reaction of the module answers changes the machines of the module, so the checks include it.
+    names |= {reaction.machine or reaction.event for reaction in module.reactions if not module.imported(reaction.line)}
+    names = names.union(*(applied_names(owner) for owner in (*own, *module.requests) if not module.imported(owner.line)))
     kept: set[int] = set()
     included: set[str] = set()
     files: set[Path | None] = {None}
@@ -590,22 +597,24 @@ def without_unread_imports(module: Module) -> Module:
         names = names.union(*(formula_names([formula for formula, _ in binding.cases]) for binding in bound))
         # A clause of an imported machine or event that changes an included machine or a field that the checks read changes what the module reads.
         read = included | names
+        # An applied event happens only in the steps of the clauses that apply it, so the machines and events that apply it join with it.
         added = [
             machine
             for machine in candidates
             if id(machine) not in kept
-            and (machine.name in names or names & machine.counters.keys() or changed_names(machine) & read)
+            and (machine.name in names or names & machine.counters.keys() or (changed_names(machine) | applied_names(machine)) & read)
         ]
         reached = [
             request
             for request in requests
-            if id(request) not in kept and (request.name in names or changed_names(request) & read)
+            if id(request) not in kept and (request.name in names or (changed_names(request) | applied_names(request)) & read)
         ]
         if not added and not reached:
             break
         kept |= {id(item) for item in (*added, *reached)}
         included |= {machine.name for machine in added}
         names = names.union(*(machine_names(machine) for machine in added), *(clause_names(request) for request in reached))
+        names = names.union(*(applied_names(item) for item in (*added, *reached)), {request.name for request in reached})
         joined = {module.locate(machine.line)[0] for machine in added} - files
         files |= joined
         # An assumption of a file whose machine joins the checks reads names that join them too.
@@ -684,6 +693,7 @@ def check(module: Module, require: str = DEFAULT_LEVEL) -> list[Finding]:
         check_permissions,
         check_machines,
         check_requests,
+        check_compositions,
         check_system,
         check_fairness,
         check_assertions,
@@ -1458,6 +1468,65 @@ def check_requests(module: Module, index: Index) -> list[Finding]:
     return findings
 
 
+def satisfying(conditions: list[Formula], index: Index) -> dict[str, str] | None:
+    """Returns a combination of values that satisfies the conditions, or None when none does or the solver cannot decide."""
+    variables = guard_enums(conditions, index)
+    assignments = worlds(index, variables)
+    if assignments is not None:
+        return next((item for item in assignments if all(condition_holds(c, item, index) for c in conditions)), None)
+    try:
+        return solve(index, variables, And(conditions))
+    except Undecided:
+        return None
+
+
+def check_reaction_causes(module: Module) -> list[Finding]:
+    findings = []
+    for reaction in (reaction for reaction in module.reactions if not module.imported(reaction.line)):
+        subject = (reaction.title,)
+        cause = cause_of(module, reaction)
+        if cause is None:
+            kind = "an event of an imported machine" if reaction.machine else "an imported event without a machine"
+            findings.append(Finding("UNDEFINED", f"{reaction.title} that on names is not {kind}", reaction.line, subject=subject))
+        elif same_file(module, cause.line, reaction.line):
+            message = f"{reaction.title} belongs to the module, whose clauses set its machines with their own changes"
+            findings.append(Finding("UNDEFINED", message, reaction.line, subject=subject))
+    return findings
+
+
+def check_compositions(module: Module, index: Index) -> list[Finding]:
+    """Checks that the changes of reactions agree in each step and that a clause applies an imported event only where that event accepts."""
+    findings = check_reaction_causes(module)
+    for reaction in (reaction for reaction in module.reactions if not module.imported(reaction.line)):
+        for clause in reaction.clauses:
+            findings.extend(check_assumptions(clause.assumes, index, clause.line, f"the reaction to {reaction.title}", (reaction.title,)))
+    reported: set[int] = set()
+    owners: list[Machine] = [*module.machines, *(Machine(request.line, request.name, transitions=request.transitions) for request in module.requests)]
+    for owner in owners:
+        for transition in owner.transitions:
+            lines = [line for line in transition.reacted if not module.imported(line)]
+            if not lines or lines[0] in reported:
+                continue
+            clash = check_changes(replace(owner, transitions=[transition]), index, set())
+            if clash:
+                reported.add(lines[0])
+                message = clash[0].message.replace("the changes of the clause", f"the changes that the reactions add to {transition.event}")
+                findings.append(Finding("CONTRADICTION", message, lines[0], subject=clash[0].subject))
+    for refusal in module.refusals:
+        if module.imported(refusal.line) or refusal.line in reported:
+            continue
+        machine = next((machine for machine in module.machines if machine.name == refusal.machine), None)
+        source = [Atom(refusal.machine, "=", refusal.transition.source)] if machine is not None and refusal.transition.source else []
+        world = satisfying([*source, *refusal.transition.conditions], index)
+        if world is None:
+            continue
+        reported.add(refusal.line)
+        title = f"{refusal.machine.rpartition('.')[2]}.{refusal.event}" if refusal.machine else refusal.event
+        message = f"the clause of {title} applies {refusal.applied}, which refuses when {describe(world)}"
+        findings.append(Finding("CONTRADICTION", message, refusal.line, subject=(title, refusal.applied), witness=Witness(world, [])))
+    return findings
+
+
 def check_machine(machine: Machine, index: Index, entered: set[tuple[str, str]] | None = None) -> list[Finding]:
     entered = entered or set()
     findings = []
@@ -1867,6 +1936,73 @@ def stuttered(nodes: list[tuple], edges: dict[tuple, list[tuple]], labels: dict[
         classes, count = following, len(numbers)
 
 
+def split_actions(
+    module: Module, actions: list[Action], shadows: list[Action], touched: Callable[[Action], set[str]]
+) -> tuple[list[Action], list[Action], list[Action], list[Action]]:
+    """Returns the actions of the rest of the module, the imported actions, the imported actions that take the changes of a reaction, and their shadows.
+
+    An imported action that takes the changes of a reaction stays apart from the imported part only while its shadow, the action without those changes, changes nothing that the rest of the module changes.
+    """
+
+    def cause(action: Action) -> tuple:
+        return action.machine, action.origin.line, action.origin.source, action.origin.event
+
+    shadowed: dict[tuple, list[Action]] = {}
+    for shadow in shadows:
+        shadowed.setdefault(cause(shadow), []).append(shadow)
+
+    def reacting(action: Action) -> bool:
+        transition = action.origin
+        return module.imported(transition.line) and any(not module.imported(line) for line in transition.reacted)
+
+    def added(action: Action) -> set[str]:
+        """Returns the values that only the reactions of an action change."""
+        changed_by_cause = {name for shadow in shadowed[cause(action)] for name, _ in shadow.updates}
+        return {name for name, _ in action.updates} - changed_by_cause
+
+    # An imported event that reads what the module changes, such as a field that a define of the module binds, joins the rest of the module.
+    outer = [action for action in actions if not module.imported(action.origin.line)]
+    coupled = [action for action in actions if reacting(action) and cause(action) in shadowed]
+    outer += [action for action in actions if reacting(action) and cause(action) not in shadowed]
+    inner = [action for action in actions if module.imported(action.origin.line) and not reacting(action)]
+    while True:
+        changed_outside = set().union(*({name for name, _ in action.updates} | {action.machine} for action in outer)) - {""}
+        changed_outside = changed_outside.union(*(added(action) for action in coupled))
+        joining = {action.machine or id(action) for action in inner if touched(action) & changed_outside}
+        broken = {
+            cause(action)
+            for action in coupled
+            if action.machine in joining or any(touched(shadow) & changed_outside for shadow in shadowed[cause(action)])
+        }
+        joining |= {action.machine for action in coupled if cause(action) in broken} - {""}
+        if not joining and not broken:
+            break
+        outer += [action for action in inner if (action.machine or id(action)) in joining]
+        outer += [action for action in coupled if cause(action) in broken or action.machine in joining]
+        inner = [action for action in inner if (action.machine or id(action)) not in joining]
+        coupled = [action for action in coupled if cause(action) not in broken and action.machine not in joining]
+    shadowing = list({id(shadow): shadow for action in coupled for shadow in shadowed[cause(action)]}.values())
+    return outer, inner, coupled, shadowing
+
+
+def reaction_effects(coupled: list[Action], shadows: list[Action]) -> dict[int, tuple]:
+    """Returns for each shadow what the actions that take the changes of reactions over it add, which tells its steps apart from others.
+
+    Two shadows whose actions add the same conditions and change the module in the same ways lead to the same futures of the module.
+    """
+    effects: dict[int, set[tuple]] = {id(shadow): set() for shadow in shadows}
+    for action in coupled:
+        for shadow in shadows:
+            if shadow.origin.line != action.origin.line or shadow.machine != action.machine or shadow.origin.source != action.origin.source:
+                continue
+            if not all(formula in action.guard for formula in shadow.guard):
+                continue
+            added = tuple(sorted(repr(formula) for formula in (*action.guard, *action.after, *action.facts) if formula not in shadow.guard))
+            updates = tuple(sorted(repr(item) for item in action.updates if item not in shadow.updates))
+            effects[id(shadow)].add((added, updates))
+    return {key: (PASSING, tuple(sorted(found))) for key, found in effects.items()}
+
+
 def imported_reduction(
     module: Module,
     names: list[str],
@@ -1878,6 +2014,7 @@ def imported_reduction(
     read: Callable[[Action], set[str]],
     stuttering: bool = False,
     formulas: Callable[[Action], list[Formula]] | None = None,
+    shadows: list[Action] | None = None,
 ) -> Reduction | None:
     """Groups the imported parts of the configurations whose futures the module cannot tell apart, or returns None when it cannot.
 
@@ -1889,21 +2026,18 @@ def imported_reduction(
     def touched(action: Action) -> set[str]:
         return read(action) | {name for name, _ in action.updates}
 
-    # An imported event that reads what the module changes, such as a field that a define of the module binds, joins the rest of the module.
-    outer = [action for action in actions if not module.imported(action.origin.line)]
-    inner = [action for action in actions if module.imported(action.origin.line)]
-    while True:
-        changed_outside = set().union(*({name for name, _ in action.updates} | {action.machine} for action in outer)) - {""}
-        joining = {action.machine or id(action) for action in inner if touched(action) & changed_outside}
-        if not joining:
-            break
-        outer += [action for action in inner if (action.machine or id(action)) in joining]
-        inner = [action for action in inner if (action.machine or id(action)) not in joining]
+    outer, inner, reacting, shadowing = split_actions(module, actions, shadows or [], touched)
     fair = {machine for _, machine, _, _ in module.fair}
-    if not inner or any(action.machine.split(".")[-1] in fair for action in inner):
+    if not inner and not shadowing or any(action.machine.split(".")[-1] in fair for action in (*inner, *shadowing)):
         return None
-    read_here = observed_names(module).union(*(read(action) for action in outer))
-    reading = [*observed_formulas(module), *(formula for action in outer for formula in (formulas(action) if formulas else []))]
+    # The shadows tell apart where an imported event that a reaction answers can happen, so the module reads only the conditions that the reactions add.
+    shadowed = [formula for shadow in shadowing for formula in (*shadow.guard, *shadow.after, *shadow.facts)]
+    added = [formula for action in reacting for formula in (*action.guard, *action.after, *action.facts) if formula not in shadowed]
+    read_here = observed_names(module).union(*(read(action) for action in outer), {term for formula in added for term in terms(formula)})
+    reading = [*observed_formulas(module), *(formula for action in outer for formula in (formulas(action) if formulas else [])), *added]
+    labeled = reaction_effects(reacting, shadowing)
+    inner_steps = inner
+    inner = [*inner, *shadowing]
     inside = set().union(*(touched(action) for action in inner))
     # A fixed value that only the assumptions of the start read tells no configuration apart once the start is chosen.
     inside |= {name for name in rigid if name not in read_here}
@@ -1938,11 +2072,12 @@ def imported_reduction(
         steps = [action for action in inner if touched(action) & {names[position] for position in positions}]
         if stuttering:
             label = observation(positions, names, reading, read_here)
-            classes = stuttering_classes(positions, starts, steps, label, fixed, successors)
+            classes = stuttering_classes(positions, starts, steps, label, fixed, successors, labeled)
         else:
-            classes = part_classes(positions, starts, steps, shown, successors)
+            classes = part_classes(positions, starts, steps, shown, successors, labeled)
         parts.append((positions, classes))
-        stepping.append(steps if classes else [])
+        # A shadow only tells the classes apart, and the clause that takes the changes of the reaction makes the actual step.
+        stepping.append([action for action in steps if id(action) not in labeled and action in inner_steps] if classes else [])
     if all(len(set(classes.values())) == len(classes) for _, classes in parts):
         return None
     outside = [position for position, name in enumerate(names) if name not in inside]
@@ -1955,6 +2090,7 @@ def part_classes(
     steps: list[Action],
     shown: set[int],
     successors: Callable[[tuple, list[Action]], Iterator[tuple[Action, tuple]]],
+    labeled: dict[int, tuple] | None = None,
 ) -> dict[tuple, int]:
     """Enumerates the values at the positions that the steps reach from the starts and groups them, or returns no groups past the limit."""
     template = starts[0]
@@ -1967,21 +2103,39 @@ def part_classes(
 
     first = list(dict.fromkeys(tuple(config[position] for position in positions) for config in starts))
     edges: dict[tuple, list[tuple]] = {}
+    passing: dict[tuple, tuple] = {}
     queue = deque(first)
     found = set(first)
     while queue:
         part = queue.popleft()
         targets = edges[part] = []
-        for _, successor in successors(full(part), steps):
+        for action, successor in successors(full(part), steps):
             target = tuple(successor[position] for position in positions)
-            targets.append(target)
+            targets.append(through(action, target, labeled, edges, passing))
             if target not in found:
                 found.add(target)
                 queue.append(target)
                 if len(found) > SYSTEM_LIMIT:
                     return {}
-    labels = {part: tuple(value for position, value in zip(positions, part) if position in shown) for part in edges}
-    return refined(list(edges), edges, labels)
+    labels = {part: passing.get(part) or tuple(value for position, value in zip(positions, part) if position in shown) for part in edges}
+    classes = refined(list(edges), edges, labels)
+    return {part: number for part, number in classes.items() if part not in passing}
+
+
+def through(
+    action: Action, target: tuple, labeled: dict[int, tuple] | None, edges: dict[tuple, list[tuple]], passing: dict[tuple, tuple]
+) -> tuple:
+    """Returns the node that a step leads to, which for a labeled step is a node of its own that only steps with its label enter.
+
+    Two values that the shadows of different reactions lead to the same class stay apart, because the reactions change the module in different ways.
+    """
+    label = labeled.get(id(action)) if labeled else None
+    if label is None:
+        return target
+    node = (*label, target)
+    edges[node] = [target]
+    passing[node] = label
+    return node
 
 
 def stuttering_classes(
@@ -1991,6 +2145,7 @@ def stuttering_classes(
     label: Callable[[tuple], tuple],
     fixed: set[int],
     successors: Callable[[tuple, list[Action]], Iterator[tuple[Action, tuple]]],
+    labeled: dict[int, tuple] | None = None,
 ) -> dict[tuple, int]:
     """Groups the values at the positions that the steps reach from the starts by the labels that they can lead to, or returns no groups past the limit.
 
@@ -2015,24 +2170,27 @@ def stuttering_classes(
     joined_labels: dict[tuple[int, int], tuple] = {}
     for world, first in enumerate(worlds.values()):
         edges: dict[tuple, list[tuple]] = {}
+        passing: dict[tuple, tuple] = {}
         queue = deque(dict.fromkeys(first))
         found = set(queue)
         while queue:
             part = queue.popleft()
             targets = edges[part] = []
-            for _, successor in successors(full(part), steps):
+            for action, successor in successors(full(part), steps):
                 target = tuple(successor[position] for position in positions)
-                targets.append(target)
+                targets.append(through(action, target, labeled, edges, passing))
                 if target not in found:
                     found.add(target)
                     queue.append(target)
                     if len(found) > SYSTEM_LIMIT:
                         return {}
-        classes, diverging = stuttered(list(edges), edges, {part: label(part) for part in edges})
+        labels = {part: passing.get(part) or label(part) for part in edges}
+        classes, diverging = stuttered(list(edges), edges, labels)
         for part, number in classes.items():
             node = (world, number)
-            local[part] = node
-            joined_labels[node] = label(part)
+            if part not in passing:
+                local[part] = node
+            joined_labels[node] = labels[part]
             targets = joined.setdefault(node, [])
             # A class that its parts can stay in forever keeps a step to itself, so the joined graph keeps that it can.
             targets += [(world, classes[target]) for target in edges[part] if classes[target] != number or part in diverging]
@@ -2173,7 +2331,11 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
         return sorted(chosen - interesting), [*facts, *formulas]
 
     edges = entering(machines, module.requests)
-    for owner, transition in clauses:
+    # The clauses of imported events without the changes of the reactions to them, which only the grouping of imported states reads.
+    shadows: list[Action] = []
+    shadow_clauses = [(machine.name, transition, shadows) for machine in machines for transition in machine.shadows]
+    shadow_clauses += [("", transition, shadows) for request in module.requests for transition in request.shadows]
+    for owner, transition, listed in [*((owner, transition, actions) for owner, transition in clauses), *shadow_clauses]:
         others = {other.name for other in machines} - {owner}
         written = [(name, Assign(value)) for name, value in transition.updates if name in mutable or name in others]
         # A clause of an event without a machine that changes nothing leaves every configuration as it is.
@@ -2203,11 +2365,11 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
         # An assumption holds at the start and after every step that changes what it reads, so a step that changes none of it keeps it.
         after = [formula for _, formula, enums in pruning if enums <= known and enums & changed]
         label = f"{owner}: {transition.event}" if owner else transition.event
-        actions.append(Action(label, owner, transition, transition.conditions, updates, free, facts, after))
-        scopes[id(actions[-1])] = scope
-        joint_facts[id(actions[-1])] = deferred
+        listed.append(Action(label, owner, transition, transition.conditions, updates, free, facts, after))
+        scopes[id(listed[-1])] = scope
+        joint_facts[id(listed[-1])] = deferred
         if solving:
-            solved_actions.add(id(actions[-1]))
+            solved_actions.add(id(listed[-1]))
     names = [*(machine.name for machine in machines), *counter_order, *mutable, *rigid]
     positions = {id(action): position for position, action in enumerate(actions)}
     system = System(names, rigid, interesting, seen, steps, behind, actions)
@@ -2347,7 +2509,7 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
     settled_guards: dict[int, tuple[list[Formula], list[Formula]]] = {}
     tested: dict[int, tuple[list[Formula], list[Formula]]] = {}
     kept_by: dict[int, list[str]] = {}
-    for action in actions:
+    for action in (*actions, *shadows):
         scope = scopes[id(action)]
         known = (set(action.free) if id(action) in solved_actions else set(scope[0]) if scope else set()) | set(names)
         guard = [condition for condition in action.guard if free_enums(condition, index) <= known]
@@ -2664,14 +2826,14 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
         findings[explored:] = [finding for finding in findings[explored:] if id(finding) in unsure]
 
     observed_mixed = [enums for _, _, enums in mixed]
-    reduction = imported_reduction(module, names, rigid, actions, starts, observed_mixed, successors, reads) if seen else None
+    reduction = imported_reduction(module, names, rigid, actions, starts, observed_mixed, successors, reads, shadows=shadows) if seen else None
     if not explore(reduction):
         # Fixed values that no statement names stand for each other, so one start of the starts that swapping them relates is enough.
         swaps = interchangeable(module, index) if rigid else {}
         chosen = [start for start in starts if first_of_swaps(start[len(start) - len(rigid) :], swaps)]
         # Imported events that change no value the module reads can still tell apart the classes of the first grouping.
         stuttering = (
-            imported_reduction(module, names, rigid, actions, chosen, observed_mixed, successors, reads, True, conditions)
+            imported_reduction(module, names, rigid, actions, chosen, observed_mixed, successors, reads, True, conditions, shadows)
             if chosen
             else None
         )

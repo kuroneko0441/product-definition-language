@@ -2,6 +2,19 @@
 
 This file records the notable changes of each release of the product definition language (PDL) compiler. Each release is tagged `v<version>` in the Git repository.
 
+## 0.15.0 - 2026-12-16
+
+This release adds the following features:
+
+- `on <Machine>.<Event> { <guard> => <changes> … }` and `on <Event> { … }` add changes of the module to every step in which an imported event takes a clause with changes. The guard reads the state before the step, `this` names the instance of the imported event, and the changes set the machines and `var` fields of the module. Changes of one step that set one variable to different values are a `CONTRADICTION`.
+- A clause applies an imported event without a machine by naming it among its changes, such as `Mode' = Manual & ClearEndNotices`. The step takes the changes of the clause of the event that holds, the event happens only in the steps of the clauses that apply it, and a case in which the event refuses while the guard of the clause holds is a `CONTRADICTION`.
+
+This release changes the following behavior:
+
+- The file that declares an imported event checks it without the reactions and the clauses that apply it, and the module with the reaction or the applied event checks the combined steps. A module that imports that module takes the same steps.
+- When the checks count imported states once for each group, an imported event that a reaction answers keeps the groups apart only by the conditions that the reactions add, so a module that answers events of a deeply imported file stays within the limit.
+- The permission section of the generated document shows the label of each permission without its identifier.
+
 ## 0.14.0 - 2026-12-16
 
 This release changes the following behavior:

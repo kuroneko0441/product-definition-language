@@ -1,6 +1,6 @@
 """Markdown rendering of a hole-free module."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from .checks import (
     Finding,
@@ -33,6 +33,7 @@ from .model import (
     Parameter,
     Premise,
     Reference,
+    Reaction,
     Request,
     Term,
     Transition,
@@ -164,6 +165,9 @@ LABELS = {
         "reject": "받아들이지 않는다",
         "accept": "받아들인다",
         "requests": "요청",
+        "reactions": "가져온 사건의 반응",
+        "reaction_note": "가져온 사건이 일어나는 단계에서 이 모듈의 상태를 함께 변경한다.",
+        "applies": "함께 적용하는 사건",
         "request_else": "그 밖에는",
         "request_changes": "다음을 변경한다",
         "otherwise": "위에 적은 경우가 아니면 다음 사건은",
@@ -260,6 +264,9 @@ LABELS = {
         "reject": "rejected",
         "accept": "accepted",
         "requests": "Requests",
+        "reactions": "Reactions to imported events",
+        "reaction_note": "The step of the imported event also changes the states of this module.",
+        "applies": "also applies",
         "request_else": "Otherwise",
         "request_changes": "changes",
         "otherwise": "Except for the cases above, these events are",
@@ -366,8 +373,7 @@ def render_holders(module: Module, labels: dict[str, str], names: Names, languag
         return []
     lines = [f"## {labels['permissions']}", ""]
     for permission in permissions:
-        shown = names.show(permission.name)
-        lines.append(f"- {shown} ({permission.name})" if shown != permission.name else f"- {shown}")
+        lines.append(f"- {names.show(permission.name)}")
         if permission.why:
             lines.append(f"  - {labels['why']}: {permission.why}")
         places = []
@@ -676,6 +682,7 @@ def render_machines(
     lines: list[str] = []
     machines = {machine.name: machine for machine in module.machines}
     requests = [request for request in module.requests if not module.imported(request.line)]
+    reactions = [reaction for reaction in module.reactions if not module.imported(reaction.line)]
 
     def state_text(machine: Machine, state: str) -> str:
         return machine.state_labels.get(state) or state if language == "ko" else state
@@ -752,10 +759,13 @@ def render_machines(
 
     def entering_changes(machine: Machine) -> Iterator[tuple[str, Transition, list[Formula], str, str]]:
         """Yields the clauses of other machines and requests that set a machine, with the owner, the conditions that hold before, the path the clause sets, and the value."""
-        owners = [(other.name, other) for other in module.machines if other.name != machine.name and not module.imported(other.line)]
+        owners: list[tuple[str, Machine | Request | Reaction]] = [
+            (other.name, other) for other in module.machines if other.name != machine.name and not module.imported(other.line)
+        ]
         owners += [("", request) for request in requests]
+        owners += [(reaction.machine, reaction) for reaction in reactions]
         for name, other in owners:
-            for transition in other.transitions:
+            for transition in other.clauses if isinstance(other, Reaction) else other.transitions:
                 for path, value in transition.updates:
                     if changed(path) == machine.name:
                         yield name, transition, transition.conditions, path, value
@@ -766,7 +776,9 @@ def render_machines(
     def changer_text(name: str, event: str) -> str:
         if not name:
             return f"'{names.show(event)}'" if language == "ko" else event
-        return f"{names.show(name)}의 '{event_text(machines[name], event)}'" if language == "ko" else f"{name}.{event}"
+        if language != "ko":
+            return f"{name}.{event}"
+        return f"{names.show(name)}의 '{event_text(machines[name], event) if name in machines else event}'"
 
     enum_values = {value for enum in module.enums for value in enum.values} | {state for other in module.machines for state in other.states}
 
@@ -937,6 +949,8 @@ def render_machines(
             others = [change_text(event_names, path, value) for path, value in transition.updates if changed(path)]
             others += [every_text(event_names, change, machine.entity) for change in transition.changes]
             effects_note += f" ({labels['also_changes']}: {', '.join(others)})" if others else ""
+            applied = ", ".join(f"'{names.show(name)}'" for name in transition.applies)
+            effects_note += f" ({labels['applies']}: {applied})" if applied else ""
             after_note = f" ({labels['after']}: {transition.after})" if transition.after else ""
             if language == "ko":
                 subject = f"'{event}'" + ("이" if has_final_consonant(event) else "가")
@@ -1050,6 +1064,7 @@ def render_machines(
                 for path, value in item.updates
             ]
             changes += [every_text(event_names, change) for change in item.changes]
+            changes += [f"{labels['applies']} '{names.show(name)}'" for name in item.applies]
             joiner = ": " if language == "ko" else " "
             outcome = f"{labels['request_changes']}{joiner}{', '.join(changes)}" if changes else labels["accept"]
             after_note = f" ({labels['after']}: {item.after})" if item.after else ""
@@ -1087,6 +1102,51 @@ def render_machines(
             if item.why:
                 lines.append(f"  - {labels['why']}: {item.why}")
             lines += cited(item.citation, labels)
+        lines.append("")
+    lines += reaction_lines(module, reactions, labels, names, language, change_text, every_text, changer_text, changed)
+    return lines
+
+
+def reaction_lines(
+    module: Module,
+    reactions: list[Reaction],
+    labels: dict[str, str],
+    names: Names,
+    language: str,
+    change_text: Callable[[Names, str, str], str],
+    every_text: Callable[[Names, Change, str], str],
+    changer_text: Callable[[str, str], str],
+    changed: Callable[[str], str],
+) -> list[str]:
+    """Returns the section that lists, for each imported event that the module answers, the changes that its step adds."""
+    if not reactions:
+        return []
+    machines = {machine.name: machine for machine in module.machines}
+    requests = {request.name: request for request in module.requests}
+    lines = [f"## {labels['reactions']}", "", labels["reaction_note"], ""]
+    for reaction in reactions:
+        cause = machines.get(reaction.machine)
+        parameters = cause.parameters.get(reaction.event, []) if cause else requests[reaction.event].parameters if reaction.event in requests else []
+        event_names = names.choosing(parameters, labels["chosen"]).within({"this": cause.entity if cause else ""})
+        lines += [f"### {changer_text(reaction.machine, reaction.event)}", ""]
+        for clause in reaction.clauses:
+            changes = [
+                change_text(event_names, path, value) if changed(path) else f"{path} = {event_names.chosen.get(value, value)}"
+                for path, value in clause.updates
+            ]
+            changes += [every_text(event_names, change, cause.entity if cause else "") for change in clause.changes]
+            joiner = ": " if language == "ko" else " "
+            outcome = f"{labels['request_changes']}{joiner}{', '.join(changes)}"
+            if clause.conditions and language == "ko":
+                guard = korean_condition(clause.conditions, event_names) + " "
+            elif clause.conditions:
+                guard = f"When {english_condition(clause.conditions, event_names)}, it "
+            else:
+                guard = "" if language == "ko" else "It "
+            lines.append(f"- {guard}{outcome}.{assumption_text(clause.assumes, module, labels)}")
+            if clause.why:
+                lines.append(f"  - {labels['why']}: {clause.why}")
+            lines += cited(clause.citation, labels)
         lines.append("")
     return lines
 
