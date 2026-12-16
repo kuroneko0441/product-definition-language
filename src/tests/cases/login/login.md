@@ -22,10 +22,9 @@ stateDiagram-v2
     state "사용 중" as Active
     state "잠김" as Locked
     [*] --> Active
-    Active --> Active: 로그인 실패 (회원)
-    Active --> Locked: 로그인 실패 (회원)
-    Active --> Active: 로그인 성공 (회원)
-    Locked --> Active: 잠금 해제 (관리자)
+    Active --> Active: 로그인 실패 [연속 실패 횟수가 잠금까지의 실패 횟수보다 작을 때]<br/>로그인 성공<br/>(회원)
+    Active --> Locked: 로그인 실패 [연속 실패 횟수가 잠금까지의 실패 횟수일 때]<br/>(회원)
+    Locked --> Active: 잠금 해제<br/>(관리자)
 ```
 
 - 처음: 사용 중

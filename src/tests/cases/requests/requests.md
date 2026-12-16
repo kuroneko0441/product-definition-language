@@ -10,8 +10,9 @@ stateDiagram-v2
     state "진행 중" as Running
     state "완료" as Done
     [*] --> Waiting
-    Waiting --> Running: 시작 (Labeler)
-    Running --> Done: 완료 처리 (Labeler)
+    Waiting --> Running: 시작<br/>(Labeler)
+    Running --> Done: 완료 처리<br/>(Labeler)
+    Done --> Waiting: '선택 작업 재개'
 ```
 
 - 처음: 대기
@@ -30,6 +31,8 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
     [*] --> Free
+    Free --> Held: 작업 흐름의 '시작'
+    Held --> Free: 작업 흐름의 '완료 처리'
 ```
 
 - 처음: Free

@@ -2770,10 +2770,12 @@ class TimeActorTest(unittest.TestCase):
     def test_the_document_names_the_passing_of_time(self):
         module = parse_module(RECOGNITION.replace("@time {", "@time, Staff {"))
         korean = render(module, check(module))
-        self.assertIn("    Requested --> Failed: Expire (시간 경과, Staff)", korean)
+        self.assertIn("    Requested --> Failed: Expire<br/>(시간\N{NO-BREAK SPACE}경과, Staff)", korean)
         self.assertIn("(주체: 시간 경과, Staff) (제한 시간: 요청 후 10분)", korean)
         english = render(module, check(module), "en")
-        self.assertIn("    Requested --> Failed: Expire (the passing of time, Staff)", english)
+        self.assertIn(
+            "    Requested --> Failed: Expire<br/>(the\N{NO-BREAK SPACE}passing\N{NO-BREAK SPACE}of\N{NO-BREAK SPACE}time, Staff)", english
+        )
         self.assertIn("(actor: the passing of time, Staff) (time limit: 요청 후 10분)", english)
 
     def test_time_prints_back_unchanged(self):
@@ -3152,7 +3154,7 @@ class RenderTest(unittest.TestCase):
         module = parse_module(COVERED_MACHINE)
         document = render(module, check(module))
         self.assertIn("stateDiagram-v2", document)
-        self.assertIn("A --> B: Go (Ext)", document)
+        self.assertIn("A --> B: Go<br/>(Ext)", document)
         self.assertIn("B --> [*]", document)
 
     def test_a_state_named_like_a_mermaid_keyword_gets_another_id_in_the_diagram(self):
@@ -3166,8 +3168,75 @@ class RenderTest(unittest.TestCase):
         self.assertIn('    state "처음 배치" as Default_\n', diagram)
         self.assertIn('    state "Note" as Note_\n', diagram)
         self.assertIn("    [*] --> Default_\n", diagram)
-        self.assertIn("    Default_ --> Note_: Go (Ext)\n", diagram)
+        self.assertIn("    Default_ --> Note_: Go<br/>(Ext)\n", diagram)
         self.assertIn("    Done --> [*]\n", diagram)
+
+    SENT_CODE = (
+        "module m\nactor Guest\nInput : {Right, Wrong}\n"
+        "Code : {Idle, Sent, Voided, Done} init Idle final {Done}\nWait : {Ready, Waiting} init Ready cyclic\n"
+        "Code.Send @Guest {\n"
+        "    Code in {Idle, Voided} & Wait = Ready => Code' = Sent & Wait' = Waiting\n"
+        "    Code = Sent & Wait = Ready => Wait' = Waiting\n"
+        "    else reject\n}\n"
+        "Code.Enter @Guest {\n"
+        "    Code = Sent & Input = Right => Code' = Done\n"
+        "    Code = Sent & Input = Wrong => Code' = Voided\n"
+        "    else reject\n}\n"
+        "Code.Expire @time {\n    Code = Sent => Code' = Voided\n    else ignore\n}\n"
+        "Wait.Open @time {\n    Wait = Waiting => Wait' = Ready\n    else ignore\n}\n"
+        "text {\n"
+        "    Guest \"로그인 전 사용자\"\n    Input \"입력값\"\n    Input.Right \"맞음\"\n    Input.Wrong \"틀림\"\n"
+        "    Code \"인증번호\"\n    Code.Send \"발송\"\n    Code.Enter \"입력\"\n    Code.Expire \"만료\"\n"
+        "    Wait \"재발송 대기\"\n    Wait.Ready \"재발송 가능\"\n    Wait.Waiting \"대기 중\"\n    Wait.Open \"대기 종료\"\n"
+        "}\n"
+    )
+
+    def diagrams(self, text: str) -> list[str]:
+        module = parse_module(text)
+        return [part.split("```")[0] for part in render(module, check(module)).split("```mermaid\n")[1:]]
+
+    def test_the_clauses_between_two_states_share_one_arrow_with_a_line_each(self):
+        code = self.diagrams(self.SENT_CODE)[0]
+        self.assertEqual(code.count("    Sent --> Voided:"), 1)
+        self.assertIn(
+            "    Sent --> Voided: 입력 [입력값이 '틀림'일 때]<br/>"
+            "(로그인\N{NO-BREAK SPACE}전\N{NO-BREAK SPACE}사용자)<br/>만료<br/>(시간\N{NO-BREAK SPACE}경과)\n",
+            code,
+        )
+        self.assertEqual(code.count("    Sent --> Sent:"), 1)
+        self.assertIn(
+            "    Sent --> Sent: 발송 [재발송 대기가 '재발송 가능'일 때]<br/>(로그인\N{NO-BREAK SPACE}전\N{NO-BREAK SPACE}사용자)\n", code
+        )
+
+    def test_the_clauses_of_one_actor_on_an_arrow_share_the_actor_line(self):
+        code = self.diagrams(self.SENT_CODE.replace("Code.Expire @time", "Code.Expire @Guest"))[0]
+        self.assertIn(
+            "    Sent --> Voided: 입력 [입력값이 '틀림'일 때]<br/>만료<br/>(로그인\N{NO-BREAK SPACE}전\N{NO-BREAK SPACE}사용자)\n", code
+        )
+
+    def test_a_state_that_an_event_of_another_machine_sets_gets_an_arrow_from_the_states_its_guard_allows(self):
+        wait = self.diagrams(self.SENT_CODE)[1]
+        self.assertEqual(wait.count("    Ready --> Waiting: 인증번호의 '발송'\n"), 1)
+        self.assertNotIn("Waiting --> Waiting", wait)
+
+    def test_a_state_that_an_unguarded_event_sets_gets_an_arrow_from_every_other_state(self):
+        text = self.SENT_CODE.replace("Code = Sent & Wait = Ready => Wait' = Waiting", "Code = Sent => Wait' = Waiting")
+        wait = self.diagrams(text)[1]
+        self.assertIn("    Ready --> Waiting: 인증번호의 '발송'\n", wait)
+        self.assertNotIn("Waiting --> Waiting", wait)
+
+    def test_a_change_to_every_instance_gets_arrows_from_the_states_its_request_requires_of_those_instances(self):
+        flow = self.diagrams((CASES / "requests" / "requests.pdl").read_text(encoding="utf-8"))[0]
+        self.assertIn("    Done --> Waiting: '선택 작업 재개'\n", flow)
+        self.assertNotIn("Running --> Waiting", flow)
+
+    def test_the_list_names_a_value_once_when_a_clause_sets_it_under_two_conditions(self):
+        text = (CASES / "requests" / "requests.pdl").read_text(encoding="utf-8").replace(
+            "=> all t in Task: t.picked = Yes => t.Flow' = Waiting",
+            "=> (all t in Task: t.picked = Yes => t.Flow' = Waiting) & (all t in Task: t.picked = No => t.Flow' = Waiting)",
+        )
+        module = parse_module(text)
+        self.assertIn("- 다른 사건이 변경: '선택 작업 재개' -> 대기\n", render(module, check(module)))
 
     def test_a_rule_names_the_fields_of_its_entity_by_their_labels(self):
         module = parse_module(PORTAL)

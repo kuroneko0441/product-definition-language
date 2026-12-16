@@ -9,7 +9,7 @@ stateDiagram-v2
     state "포장됨" as Packed
     state "발송됨" as Shipped
     [*] --> Packed
-    Packed --> Shipped: 발송 (배송 기사)
+    Packed --> Shipped: 발송 [결제 여부가 '예'일 때]<br/>(배송 기사)
     Shipped --> [*]
 ```
 
@@ -28,7 +28,7 @@ stateDiagram-v2
     state "미결제" as Open
     state "결제됨" as Settled
     [*] --> Open
-    Open --> Settled: 결제 (결제 대행사)
+    Open --> Settled: 결제<br/>(결제 대행사)
     Settled --> [*]
 ```
 

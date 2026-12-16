@@ -14,10 +14,10 @@ stateDiagram-v2
     state "완료" as Done
     state "보관됨" as Archived
     [*] --> Open
-    Open --> Done: 완료 처리 (작성자)
-    Done --> Open: 다시 열기 (작성자)
-    Open --> Archived: 보관 (작성자)
-    Done --> Archived: 보관 (작성자)
+    Open --> Done: 완료 처리<br/>(작성자)
+    Done --> Open: 다시 열기<br/>(작성자)
+    Open --> Archived: 보관<br/>(작성자)
+    Done --> Archived: 보관<br/>(작성자)
     Archived --> [*]
 ```
 

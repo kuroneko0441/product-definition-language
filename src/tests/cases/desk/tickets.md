@@ -10,9 +10,9 @@ stateDiagram-v2
     state "해결" as Solved
     state "종료" as Closed
     [*] --> Open
-    Open --> Solved: 해결 처리 (문의 처리 권한을 가진 계정)
-    Solved --> Open: 다시 열기 (문의 처리 권한을 가진 계정)
-    Solved --> Closed: 종료 처리 (문의 처리 권한을 가진 계정)
+    Open --> Solved: 해결 처리<br/>(문의 처리 권한을 가진 계정)
+    Solved --> Open: 다시 열기<br/>(문의 처리 권한을 가진 계정)
+    Solved --> Closed: 종료 처리<br/>(문의 처리 권한을 가진 계정)
     Closed --> [*]
 ```
 

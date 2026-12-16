@@ -9,8 +9,8 @@ stateDiagram-v2
     state "이용 중" as Active
     state "정지" as Suspended
     [*] --> Active
-    Active --> Suspended: 정지 (고객 수정 권한을 가진 계정)
-    Suspended --> Active: 정지 해제 (고객 수정 권한을 가진 계정)
+    Active --> Suspended: 정지<br/>(고객 수정 권한을 가진 계정)
+    Suspended --> Active: 정지 해제<br/>(고객 수정 권한을 가진 계정)
 ```
 
 - 처음: 이용 중

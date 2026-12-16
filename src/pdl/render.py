@@ -1,5 +1,7 @@
 """Markdown rendering of a hole-free module."""
 
+from collections.abc import Iterator
+
 from .checks import (
     Finding,
     Index,
@@ -16,12 +18,18 @@ from .ground import expand
 from .model import (
     TIME_ACTOR,
     Assertion,
+    Atom,
     Change,
     Design,
+    ForAll,
+    Formula,
     Handling,
+    Implies,
+    InSet,
     Link,
     Machine,
     Module,
+    Not,
     Parameter,
     Premise,
     Reference,
@@ -36,6 +44,7 @@ from .prose import (
     Names,
     attach,
     english_condition,
+    flattened,
     formula_text,
     has_final_consonant,
     korean_condition,
@@ -259,6 +268,8 @@ LABELS = {
 
 MINIMUM_DUPLICATE_LENGTH = 12
 # Words that the lexer of a Mermaid state diagram reads as keywords in any case, so that a state id cannot be one of them.
+NO_BREAK_SPACE = "\N{NO-BREAK SPACE}"
+
 MERMAID_KEYWORDS = {
     "accdescr",
     "acctitle",
@@ -516,6 +527,35 @@ def diagram_id(state: str) -> str:
     return f"{state}_" if state.lower() in MERMAID_KEYWORDS else state
 
 
+def allowed_states(conditions: list[Formula], path: str, states: list[str]) -> list[str]:
+    """Returns the states of the machine at a path that the conditions of a clause let it start from."""
+    allowed = list(states)
+    for condition in flattened(conditions):
+        negated = isinstance(condition, Not)
+        inner = condition.operand if isinstance(condition, Not) else condition
+        if getattr(inner, "left", None) != path:
+            continue
+        if isinstance(inner, InSet):
+            allowed = [state for state in allowed if (state in inner.values) != negated]
+        elif isinstance(inner, Atom) and inner.operator in ("=", "!="):
+            allowed = [state for state in allowed if (state == inner.right) == (inner.operator == "=")]
+    return allowed
+
+
+def instance_guards(conditions: list[Formula], change: Change) -> list[Formula]:
+    """Returns what the conditions of a clause require of each instance that its change sets. Only a condition over all instances of the change's variable whose premise is the change's condition counts."""
+    guards: list[Formula] = []
+    for condition in flattened(conditions):
+        if not isinstance(condition, ForAll) or (condition.variable, condition.enum) != (change.variable, change.entity):
+            continue
+        body = condition.body
+        if change.condition is None:
+            guards.append(body)
+        elif isinstance(body, Implies) and body.premise == change.condition:
+            guards.append(body.conclusion)
+    return guards
+
+
 def render_machines(
     module: Module, labels: dict[str, str], names: Names, language: str
 ) -> list[str]:
@@ -596,6 +636,63 @@ def render_machines(
         condition = "" if change.condition is None else f" where {english_condition(conjuncts(change.condition), names)}"
         return f"every {each}{condition}: {shown}"
 
+    def entering_changes(machine: Machine) -> Iterator[tuple[str, Transition, list[Formula], str, str]]:
+        """Yields the clauses of other machines and requests that set a machine, with the owner, the conditions that hold before, the path the clause sets, and the value."""
+        owners = [(other.name, other) for other in module.machines if other.name != machine.name and not module.imported(other.line)]
+        owners += [("", request) for request in requests]
+        for name, other in owners:
+            for transition in other.transitions:
+                for path, value in transition.updates:
+                    if changed(path) == machine.name:
+                        yield name, transition, transition.conditions, path, value
+                for change in transition.changes:
+                    if change.path.partition(".")[2] == machine.name:
+                        yield name, transition, instance_guards(transition.conditions, change), change.path, change.value
+
+    def changer_text(name: str, event: str) -> str:
+        if not name:
+            return f"'{names.show(event)}'" if language == "ko" else event
+        return f"{names.show(name)}의 '{event_text(machines[name], event)}'" if language == "ko" else f"{name}.{event}"
+
+    def actor_line(actors: tuple[str, ...]) -> str:
+        """Returns the line that names the actors of an arrow, whose names keep their spaces from breaking the line."""
+        shown = ", ".join(owner_text(actor, module, names, language).replace(" ", NO_BREAK_SPACE) for actor in actors)
+        return f"({shown})"
+
+    def guard_text(machine: Machine, transition: Transition) -> str:
+        if not transition.conditions:
+            return ""
+        event_names = names.choosing(machine.parameters.get(transition.event, []), labels["chosen"]).within({"this": machine.entity})
+        if language == "ko":
+            return f" [{korean_condition(transition.conditions, event_names)}]"
+        return f" [{english_condition(transition.conditions, event_names)}]"
+
+    def arrow_lines(machine: Machine) -> list[str]:
+        """Returns one arrow per pair of states, labeled with a line per clause and a line for the actors of the clauses above it."""
+        arrows: dict[tuple[str, str], list[tuple[str, tuple[str, ...]]]] = {}
+
+        def add(source: str, target: str, text: str, actors: tuple[str, ...]) -> None:
+            entries = arrows.setdefault((source, target), [])
+            entries += [(text, actors)] if (text, actors) not in entries else []
+
+        for transition in machine.transitions:
+            text = event_text(machine, transition.event) + guard_text(machine, transition)
+            add(transition.source, transition.target, text, tuple(transition.actors))
+        for name, transition, guards, path, value in entering_changes(machine):
+            for state in allowed_states(guards, path, machine.states):
+                if state != value:
+                    add(state, value, changer_text(name, transition.event), ())
+        lines = []
+        for (source, target), entries in arrows.items():
+            parts: list[str] = []
+            for position, (text, actors) in enumerate(entries):
+                parts.append(text)
+                following = entries[position + 1][1] if position + 1 < len(entries) else None
+                if actors and actors != following:
+                    parts.append(actor_line(actors))
+            lines.append(f"    {diagram_id(source)} --> {diagram_id(target)}: {'<br/>'.join(parts)}")
+        return lines
+
     for machine in module.machines:
         if module.imported(machine.line):
             continue
@@ -608,10 +705,7 @@ def render_machines(
             if state_text(machine, state) != state or diagram_id(state) != state:
                 lines.append(f'    state "{state_text(machine, state)}" as {diagram_id(state)}')
         lines.append(f"    [*] --> {diagram_id(machine.initial)}")
-        for transition in machine.transitions:
-            actor = f" ({', '.join(owner_text(a, module, names, language) for a in transition.actors)})" if transition.actors else ""
-            event = event_text(machine, transition.event)
-            lines.append(f"    {diagram_id(transition.source)} --> {diagram_id(transition.target)}: {event}{actor}")
+        lines += arrow_lines(machine)
         lines += [f"    {diagram_id(terminal)} --> [*]" for terminal in machine.terminals]
         lines += ["```", ""]
         if machine.state_stored:
@@ -634,22 +728,13 @@ def render_machines(
             limit = names.show(machine.counter_bounds[counter]) if counter in machine.counter_bounds else maximum
             lines.append(f"- {labels['counter']}: {shown or counter} (0 ~ {limit})")
         entering: dict[tuple[str, str], list[str]] = {}
-        owners = [(other.name, other) for other in module.machines if other.name != machine.name and not module.imported(other.line)]
-        owners += [("", request) for request in requests]
-        for name, other in owners:
-            for transition in other.transitions:
-                values = [value for path, value in transition.updates if changed(path) == machine.name]
-                values += [change.value for change in transition.changes if change.path.partition(".")[2] == machine.name]
-                found = entering.setdefault((name, transition.event), [])
-                found += [value for value in values if value not in found]
+        for name, transition, _, _, value in entering_changes(machine):
+            found = entering.setdefault((name, transition.event), [])
+            found += [value] if value not in found else []
         for (name, event), values in entering.items():
-            if not values:
-                continue
-            if not name:
-                source = f"'{names.show(event)}'" if language == "ko" else event
-            else:
-                source = f"{names.show(name)}의 '{event_text(machines[name], event)}'" if language == "ko" else f"{name}.{event}"
-            lines.append(f"- {labels['changed_by']}: {source} -> {', '.join(state_text(machine, value) for value in values)}")
+            lines.append(
+                f"- {labels['changed_by']}: {changer_text(name, event)} -> {', '.join(state_text(machine, value) for value in values)}"
+            )
         for event in machine.events:
             note = machine.event_notes.get(event, "")
             citation = machine.event_citations.get(event, "")

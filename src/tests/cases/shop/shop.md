@@ -10,8 +10,8 @@ stateDiagram-v2
     state "결제됨" as Paid
     state "취소됨" as Cancelled
     [*] --> Draft
-    Draft --> Paid: 결제 (결제 대행사)
-    Draft --> Cancelled: 취소 (구매자)
+    Draft --> Paid: 결제 [구매자의 회원 상태가 '정상'일 때]<br/>(결제 대행사)
+    Draft --> Cancelled: 취소<br/>(구매자)
     Paid --> [*]
     Cancelled --> [*]
 ```

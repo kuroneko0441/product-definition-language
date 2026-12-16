@@ -10,9 +10,9 @@ stateDiagram-v2
     state "확정됨" as Confirmed
     state "취소됨" as Cancelled
     [*] --> Requested
-    Requested --> Confirmed: 확정 (직원)
-    Requested --> Cancelled: 취소 (고객)
-    Confirmed --> Cancelled: 취소 (고객, 직원)
+    Requested --> Confirmed: 확정 [결제가 '결제됨'일 때]<br/>(직원)
+    Requested --> Cancelled: 취소<br/>(고객)
+    Confirmed --> Cancelled: 취소<br/>(고객, 직원)
     Confirmed --> [*]
     Cancelled --> [*]
 ```
@@ -36,9 +36,9 @@ stateDiagram-v2
     state "환불됨" as Refunded
     state "무효" as Void
     [*] --> Unpaid
-    Unpaid --> Paid: 결제 (결제 대행사)
-    Paid --> Refunded: 환불 (직원)
-    Unpaid --> Void: 마감 (직원)
+    Unpaid --> Paid: 결제 [예약이 '요청됨'일 때]<br/>(결제 대행사)
+    Paid --> Refunded: 환불 [예약이 '취소됨'일 때]<br/>(직원)
+    Unpaid --> Void: 마감 [예약이 '취소됨'일 때]<br/>(직원)
     Paid --> [*]
     Refunded --> [*]
     Void --> [*]
