@@ -452,6 +452,10 @@ class Module:
     slice_conflicts: dict[int, str] = field(default_factory=dict)
     # The entity of every machine that the module declares or imports, also of an imported machine that its checks leave out.
     machine_entities: dict[str, str] = field(default_factory=dict)
+    # The module of every file that the module imports directly or through another import, with everything that file imports.
+    closures: dict[Path, "Module"] = field(default_factory=dict)
+    # The combinations of actor, action, and entity whose rules an imported file checks, so the importing module leaves them out.
+    settled: set[tuple[str, str, str]] = field(default_factory=set)
 
     def locate(self, line: int) -> tuple[Path | None, int]:
         for offset, path in reversed(self.sources):

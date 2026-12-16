@@ -2,6 +2,18 @@
 
 This file records the notable changes of each release of the product definition language (PDL) compiler. Each release is tagged `v<version>` in the Git repository.
 
+## 0.12.0 - 2026-12-16
+
+This release adds the following features:
+
+- `import` merges the computed values of another file, so a `derive` of the importing module names an imported computed value as its source. The file that declares the computed value reports its findings.
+- `import` merges the `permit` and `forbid` rules of another file. A combination of actor, action, and entity that an imported file checks with the same rules belongs to that file, and the importing module checks every other combination with all the rules that match it.
+- A computed value names an enum as its source without a link, like a machine that belongs to no entity.
+
+This release changes the following behavior:
+
+- The generated document of a module lists only its own rules and computed values, and its permission summary leaves out the combinations that an imported file checks.
+
 ## 0.11.0 - 2026-12-16
 
 This release adds the following feature:

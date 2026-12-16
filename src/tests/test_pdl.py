@@ -2054,7 +2054,7 @@ class SyntaxTest(unittest.TestCase):
         for statement, part in (
             ("derive Total of Bill : Money from Other.amount", "is not linked to Bill"),
             ("derive Total of Bill : Money from Line.missing", "is not a field"),
-            ("derive Total of Bill : Money from Ghost", "is not an entity, a field, a computed value, or a machine"),
+            ("derive Total of Bill : Money from Ghost", "is not an entity, a field, a computed value, a machine, or an enum"),
             ("derive Total of Bill : Cash from Line.amount", "type Cash of Total is not defined"),
             ("derive Total of Bill : Money from Net\nderive Net of Bill : Money from Total", "is computed from itself"),
         ):
@@ -2080,7 +2080,7 @@ class SyntaxTest(unittest.TestCase):
             ("Seen", "derive Seen of Photo : Bool from Decision", []),
             ("Glow", "derive Glow of Photo : Bool from Light", []),
             ("Stray", "derive Stray of Photo : Bool from Mood", ["source Mood of Stray is not linked to Photo by a field"]),
-            ("Lost", "derive Lost of Photo : Bool from Ghost", ["source Ghost of Lost is not an entity, a field, a computed value, or a machine"]),
+            ("Lost", "derive Lost of Photo : Bool from Ghost", ["source Ghost of Lost is not an entity, a field, a computed value, a machine, or an enum"]),
         ):
             findings = check(syntax.parse_module(base + statement + "\n"))
             self.assertEqual([f.message for f in findings if f.subject[:1] == (name,)], expected, statement)
@@ -3546,6 +3546,95 @@ class EntitySliceTest(unittest.TestCase):
         [finding] = [f for f in check(self.parse(text, common=SHARED_ORDER)) if f.blocking]
         self.assertEqual((finding.path, finding.line), (None, 3))
         self.assertIn("(line 3 and line 3 of common.pdl)", finding.message)
+
+
+REPORTS = (
+    "module reports\nReport key (id) passive {\nid: Text\nday: Day\n}\nscope Report 1\n"
+    "derive LatestReport of Report : Report? from Report.day\n"
+    'text { LatestReport "최근 보고" }\n'
+)
+NOTICES = (
+    "module notices\nactor Staff\nNotice key (id) { id: Text }\nscope Notice 1\nShown : {Visible, Hidden}\n"
+    "action ViewNotice by (Staff) on (Notice)\n"
+    "permit Staff ViewNotice Notice: Shown = Visible\nforbid Staff ViewNotice Notice: Shown = Hidden\n"
+)
+BOARD = (
+    'module board\nimport "notices.pdl"\n'
+    "Board : {Open, Closed} init Open cyclic\n"
+    "Board.Close @Staff {\nBoard = Open => Board' = Closed\nelse reject\n}\n"
+    "Board.Reopen @Staff {\nBoard = Closed => Board' = Open\nelse reject\n}\n"
+)
+DESK_NOTICES = (
+    "module notices\nactor Staff\nNotice key (id) { id: Text }\nscope Notice 1\n"
+    "Desk : {Shut, Staffed} init Shut cyclic\n"
+    "Desk.Open @Staff {\nDesk = Shut => Desk' = Staffed\nelse reject\n}\n"
+    "Desk.Close @Staff {\nDesk = Staffed => Desk' = Shut\nelse reject\n}\n"
+    "action ViewNotice by (Staff)\n"
+    "permit Staff ViewNotice *: Desk = Staffed\nforbid Staff ViewNotice *: Desk = Shut\n"
+)
+POST = 'module posts\nimport "notices.pdl"\nPost key (id) { id: Text }\nscope Post 1\n'
+
+
+class ImportedViewAndRuleTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def parse(self, text: str, **files: str) -> Module:
+        for name, content in files.items():
+            (self.root / f"{name}.pdl").write_text(content, encoding="utf-8")
+        return parse_module(text, self.root / "main.pdl")
+
+    def test_a_computed_value_reads_an_imported_computed_value(self):
+        text = 'module shown\nimport "reports.pdl"\nderive ShownReport of Report : Report? from LatestReport\n'
+        module = self.parse(text, reports=REPORTS)
+        self.assertEqual(check(module), [])
+        document = render(module, [])
+        self.assertIn("최근 보고", document)
+        self.assertNotIn("- 최근 보고", document)
+        self.assertEqual(Names(module, "ko").show("LatestReport"), "최근 보고")
+        again = self.parse(text + "derive LatestReport of Report : Text from Report.day\n")
+        self.assertEqual([f.kind for f in check(again)], ["DUPLICATE"])
+
+    def test_the_holes_of_an_imported_computed_value_stay_with_its_file(self):
+        broken = REPORTS.replace("from Report.day", "from Report.missing")
+        module = self.parse('module shown\nimport "reports.pdl"\n', reports=broken)
+        self.assertEqual(check(module), [])
+        self.assertEqual([f.kind for f in check(parse_module(broken))], ["UNDEFINED"])
+
+    def test_a_computed_value_reads_an_enum_variable_without_a_link(self):
+        text = REPORTS + "Mode : {Live, Paused}\nderive Shown of Report : Text from Mode\n"
+        self.assertEqual(check(parse_module(text)), [])
+
+    def test_imported_rules_cover_the_combinations_of_their_file(self):
+        self.assertEqual(check(self.parse(BOARD, notices=NOTICES)), [])
+        self.assertNotIn("권한 규칙", render(self.parse(BOARD), []))
+
+    def test_the_holes_of_imported_rules_stay_with_their_file(self):
+        gap = NOTICES.replace("forbid Staff ViewNotice Notice: Shown = Hidden\n", "permit Staff ViewNotice Missing\n")
+        self.assertEqual(check(self.parse(BOARD, notices=gap)), [])
+        self.assertEqual(sorted(f.kind for f in check(parse_module(gap))), ["INAPPLICABLE", "UNCOVERED", "UNDEFINED"])
+
+    def test_an_importing_module_that_adds_a_rule_checks_every_rule_of_the_combination(self):
+        text = BOARD + "forbid Staff ViewNotice Notice: Shown = Visible\n"
+        findings = check(self.parse(text, notices=NOTICES))
+        self.assertEqual([(f.kind, f.path, f.subject) for f in findings], [("CONTRADICTION", None, ("Staff", "ViewNotice", "Notice"))])
+
+    def test_an_imported_rule_covers_an_entity_of_the_importing_module(self):
+        narrow = NOTICES.replace("action ViewNotice by (Staff) on (Notice)", "action ViewNotice by (Staff)")
+        findings = check(self.parse(POST, notices=narrow))
+        self.assertEqual([(f.kind, f.subject) for f in findings], [("UNCOVERED", ("Staff", "ViewNotice", "Post"))])
+        wide = narrow.replace("ViewNotice Notice: Shown", "ViewNotice *: Shown")
+        self.assertEqual(check(self.parse(POST, notices=wide)), [])
+
+    def test_imported_rules_bring_the_machines_they_read_only_for_a_combination_the_module_checks(self):
+        module = self.parse(BOARD, notices=DESK_NOTICES)
+        self.assertEqual(check(module), [])
+        self.assertEqual([machine.name for machine in without_unread_imports(module).machines], ["Board"])
+        posts = self.parse(POST)
+        self.assertEqual(check(posts), [])
+        self.assertEqual([machine.name for machine in without_unread_imports(posts).machines], ["Desk"])
 
 
 POSES = """

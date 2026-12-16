@@ -75,7 +75,7 @@ UNKNOWN_ATTRIBUTES = ("label", "source", "provisional", "verified", "open")
 UNKNOWN_FLAGS = ("verified", "open")
 IMPORTED_KINDS = (
     "enum", "entity", "term", "actor", "action", "external", "permission", "unknown", "machine", "counter", "const", "assume", "event",
-    "pred", "fun",
+    "pred", "fun", "derive",
 )
 LABELED = (TermDefinition, EnumDefinition, EntityDefinition, Declaration, Machine, Constant, Derivation, Screen, Request)
 OUTCOMES = ("reject", "ignore", "accept")
@@ -1425,7 +1425,10 @@ def merge_imports(module: Module, source: Path, files: ImportedFiles, closures: 
         return kept
 
     for _, relative in module.imports:
-        imported = imported_closure((source.parent / relative).resolve(), files, closures)
+        target = (source.parent / relative).resolve()
+        imported = imported_closure(target, files, closures)
+        module.closures[target] = imported
+        module.closures.update(imported.closures)
         module.enums += fresh(imported.enums)
         module.entities += fresh(imported.entities)
         module.terms += fresh(imported.terms)
@@ -1435,6 +1438,8 @@ def merge_imports(module: Module, source: Path, files: ImportedFiles, closures: 
         module.requests += fresh(imported.requests)
         module.constants += fresh(imported.constants)
         module.premises += fresh(imported.premises)
+        module.derivations += fresh(imported.derivations)
+        module.rules += fresh(imported.rules)
         for name, count in imported.scopes.items():
             if name not in module.scopes:
                 module.scopes[name] = count
