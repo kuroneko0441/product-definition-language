@@ -581,8 +581,12 @@ def without_unread_imports(module: Module) -> Module:
     included: set[str] = set()
     files: set[Path | None] = {None}
     while True:
-        # A define of a variable that the checks read makes them read its cases.
-        bound = [binding for binding in module.bindings if binding.target.rpartition(".")[2] in names]
+        # A define of the module, whose cases the checks compare, or of a variable that the checks read makes them read its cases.
+        bound = [
+            binding
+            for binding in module.bindings
+            if not module.imported(binding.line) or binding.target.rpartition(".")[2] in names
+        ]
         names = names.union(*(formula_names([formula for formula, _ in binding.cases]) for binding in bound))
         # A clause of an imported machine or event that changes an included machine or a field that the checks read changes what the module reads.
         read = included | names
@@ -611,8 +615,17 @@ def without_unread_imports(module: Module) -> Module:
     premises = [premise for premise in module.premises if module.locate(premise.line)[0] in files]
     requests = [request for request in module.requests if not module.imported(request.line) or id(request) in kept]
     entities = {machine.name: machine.entity for machine in module.machines}
+    # An imported define of a variable that the checks never read belongs to its file, which checks it with the machines it reads.
+    bindings = [binding for binding in module.bindings if not module.imported(binding.line) or binding.target.rpartition(".")[2] in names]
     return replace(
-        module, machines=machines, requests=requests, constants=constants, premises=premises, machine_entities=entities, settled=settled
+        module,
+        machines=machines,
+        requests=requests,
+        constants=constants,
+        premises=premises,
+        bindings=bindings,
+        machine_entities=entities,
+        settled=settled,
     )
 
 

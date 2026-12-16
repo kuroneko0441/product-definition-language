@@ -5673,6 +5673,20 @@ class DefineTest(unittest.TestCase):
         (self.root / "main.pdl").write_text(REQUESTS + OPEN_DEFINED, encoding="utf-8")
         self.assertEqual([(f.kind, f.message) for f in unraced(check(parse_module(report, self.root / "report.pdl")))], [])
 
+    def test_a_define_reads_an_imported_machine_of_an_entity_that_nothing_else_reads(self):
+        steps = "module steps\nactor U\nFlag : {Yes, No}\nM key (id) passive { id: Text }\nscope M 1\n"
+        steps += "St of M : {S0, S1} init S0 cyclic\npred any_s1(): some m in M: m.St = S1\n"
+        steps += "St.Go @U {\n    St = S0 => St' = S1\n    else reject\n}\nSt.Back @U {\n    St = S1 => St' = S0\n    else reject\n}\n"
+        bound = 'module main\nimport "steps.pdl"\ndefine Flag {\n    (some m in M: m.St = S1) => Yes\n    else No\n}\n'
+        self.assertEqual(self.findings(bound, steps=steps), [])
+        self.assertEqual(self.findings(bound.replace("(some m in M: m.St = S1)", "any_s1()"), steps=steps), [])
+        both = bound.replace("Yes\n    else", "Yes\n    any_s1() => No\n    else")
+        self.assertEqual([kind for kind, _ in self.findings(both, steps=steps)], ["CONTRADICTION"])
+        # A module that imports the define without reading the variable leaves the define to its file.
+        (self.root / "main.pdl").write_text(bound, encoding="utf-8")
+        report = parse_module('module report\nimport "main.pdl"\n', self.root / "report.pdl")
+        self.assertEqual([(f.kind, f.message) for f in check(report)], [])
+
     def test_a_define_binds_an_enum_variable(self):
         text = "module desk\nactor Clerk\nDesk : {Staffed, Empty}\n"
         text += "Shift : {Day, Night} init Day cyclic\nShift.Turn @Clerk {\n    Shift = Day => Shift' = Night\n    Shift = Night => Shift' = Day\n}\n"
