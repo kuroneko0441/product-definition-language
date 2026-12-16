@@ -1,7 +1,7 @@
 """Grouping of imported states whose values split into a lower layer and units that step on their own or together."""
 
 from collections import deque
-from collections.abc import Callable, Hashable, Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from math import prod
 
