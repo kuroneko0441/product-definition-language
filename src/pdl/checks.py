@@ -10,7 +10,7 @@ from typing import assert_never
 
 from .ground import chosen_variable, expand, quantifiers, terms
 from .kernel import Action, Assign, Increase, Update
-from .solver import Block, TransitionSystem, Undecided, conflicting_laws, find_world
+from .solver import Block, TransitionSystem, Undecided, conflicting_laws, find_bound_world, find_world
 from .project import Definition, beside, referenced_unknowns, statement_assumptions, union, unverified
 from .syntax import PdlSyntaxError, parse, source_states
 from .model import (
@@ -370,6 +370,26 @@ def worlds(index: Index, variables: set[str]) -> list[dict[str, str]] | None:
         ):
             result.append(assignment)
     return result
+
+
+def open_worlds(index: Index, variables: set[str], fixed: set[str]) -> tuple[list[dict[str, str]] | None, list[Formula]]:
+    """Returns the combinations of the values that a configuration leaves open, with the facts that also read the values it fixes."""
+    chosen = closure(index, variables)
+    names = sorted(chosen - fixed)
+    domains = [index.enums[name].values for name in names]
+    size = 1
+    for domain in domains:
+        size *= len(domain)
+    joint = [formula for formula, enums in index.invariant_terms if enums and enums <= chosen and enums & fixed]
+    if size > ENUMERATION_LIMIT:
+        return None, joint
+    own = [formula for formula, enums in index.invariant_terms if enums and enums <= chosen and not enums & fixed]
+    result = []
+    for values in product(*domains):
+        assignment = dict(zip(names, values))
+        if all(evaluate(formula, assignment, {}, index) for formula in own):
+            result.append(assignment)
+    return result, joint
 
 
 def triple_outcomes(
@@ -1612,8 +1632,11 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
     violated: set[int] = set()
     broken: set[int] = set()
     behind: dict[tuple, list[tuple]] = {}
-    known_worlds: dict[frozenset[str], list[dict[str, str]] | None] = {}
+    known_worlds: dict[frozenset[str], tuple[list[dict[str, str]] | None, list[Formula]]] = {}
     scopes: dict[int, list[dict[str, str]]] = {}
+    # The facts that an enabling combination keeps together with the values of the configuration, by action.
+    joint_facts: dict[int, list[Formula]] = {}
+    solved_actions: set[int] = set()
     actions: list[Action] = []
 
     def block(variables: set[str], formulas: list[Formula]) -> Block:
@@ -1635,18 +1658,10 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
                 variables |= enums - interesting
         key = frozenset(variables)
         if key not in known_worlds:
-            known_worlds[key] = worlds(index, variables) if variables else [{}]
-        scope = known_worlds[key]
-        if scope is None and not transition.variant:
-            label = f"{transition.source} -> {transition.target} on {transition.event} of {owner}" if owner else transition.event
-            findings.append(
-                Finding(
-                    "TOO_LARGE",
-                    f"{label} has too many enum combinations to check against the invariants",
-                    transition.line,
-                    subject=(owner, transition.source, transition.event, transition.target) if owner else (transition.event,),
-                )
-            )
+            known_worlds[key] = open_worlds(index, variables, interesting) if variables else ([{}], [])
+        scope, deferred = known_worlds[key]
+        # The solver finds the combinations of a clause that has too many of them to enumerate, one configuration at a time.
+        solving = scope is None
         if scope is None:
             scope = [{}]
         updates: list[tuple[str, Update]] = [*([(owner, Assign(transition.target))] if owner else []), *written]
@@ -1661,6 +1676,9 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
         label = f"{owner}: {transition.event}" if owner else transition.event
         actions.append(Action(label, owner, transition, transition.conditions, updates, free, facts, after))
         scopes[id(actions[-1])] = scope
+        joint_facts[id(actions[-1])] = deferred
+        if solving:
+            solved_actions.add(id(actions[-1]))
     names = [*(machine.name for machine in machines), *counter_order, *mutable, *rigid]
     positions = {id(action): position for position, action in enumerate(actions)}
     system = System(names, rigid, interesting, seen, steps, behind, actions)
@@ -1779,20 +1797,15 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
     guarded_by: dict[int, list[str]] = {}
     settled_guards: dict[int, tuple[list[Formula], list[Formula]]] = {}
     tested: dict[int, tuple[list[Formula], list[Formula]]] = {}
-    # The combinations of an action grouped by the values they give to the names of a configuration, which they must agree with.
-    overlaps: dict[int, list[str]] = {}
-    grouped: dict[int, dict[tuple[str, ...], list[dict[str, str]]]] = {}
+    kept_by: dict[int, list[str]] = {}
     for action in actions:
         scope = scopes[id(action)]
-        overlaps[id(action)] = [name for name in names if scope and name in scope[0]]
-        groups: dict[tuple[str, ...], list[dict[str, str]]] = {}
-        for world in scope:
-            groups.setdefault(tuple(world[name] for name in overlaps[id(action)]), []).append(world)
-        grouped[id(action)] = groups
-        known = (set(scope[0]) if scope else set()) | set(names)
+        known = (set(action.free) if id(action) in solved_actions else set(scope[0]) if scope else set()) | set(names)
         guard = [condition for condition in action.guard if free_enums(condition, index) <= known]
+        joint_facts[id(action)] = [fact for fact in joint_facts[id(action)] if free_enums(fact, index) <= known]
+        kept_by[id(action)] = [name for name in names if name in guard_enums(joint_facts[id(action)], index)]
         later = [formula for formula in action.after if free_enums(formula, index) <= known]
-        guarding = (set(scope[0]) if scope else set()) | guard_enums(guard, index)
+        guarding = (set(scope[0]) if scope else set()) | guard_enums([*guard, *joint_facts[id(action)]], index)
         read = guarding | guard_enums(later, index)
         for name, update in action.updates:
             if isinstance(update, Increase):
@@ -1804,11 +1817,72 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
         tested[id(action)] = (guard, later)
     opened: dict[tuple, list[dict[str, str]]] = {}
     enabled: dict[tuple, tuple[list[dict[str, str]], dict[str, str], list[str]]] = {}
+    # Actions that read the same values share their combinations, so the combinations that the facts keep are shared by those values.
+    kept: dict[tuple, list[dict[str, str]]] = {}
+
+    def consistent(action: Action, assignment: dict[str, str]) -> list[dict[str, str]]:
+        """Returns the combinations of an action that the facts which also read the configuration keep."""
+        facts = joint_facts[id(action)]
+        key = (id(scopes[id(action)]), *(assignment[name] for name in kept_by[id(action)]))
+        if key not in kept:
+            kept[key] = [s for s in scopes[id(action)] if all(evaluate(fact, {**s, **assignment}, {}, index) for fact in facts)]
+        return kept[key]
+
+    values = {name: definition.values for name, definition in index.enums.items()}
+    undecided: set[int] = set()
+    breaking: dict[tuple, dict[str, str] | None] = {}
+
+    def premises_of(action: Action, assignment: dict[str, str], after: dict[str, str] | None) -> list[tuple[Formula, dict[str, str]]]:
+        """Returns the guard and the facts of an action over its configuration, and the conditions after it once it is applied."""
+        guard, later = tested[id(action)]
+        constraints = [(formula, assignment) for formula in (*guard, *action.facts)]
+        return constraints + [(formula, {**assignment, **after}) for formula in later] if after is not None else constraints
+
+    def give_up(action: Action) -> None:
+        transition = action.origin
+        if transition.line in undecided:
+            return
+        undecided.add(transition.line)
+        owner = action.machine
+        label = f"{transition.source} -> {transition.target} on {transition.event} of {owner}" if owner else transition.event
+        findings.append(
+            Finding(
+                "TOO_LARGE",
+                f"the solver could not decide which enum combinations enable {label}",
+                transition.line,
+                subject=(owner, transition.source, transition.event, transition.target) if owner else (transition.event,),
+            )
+        )
+
+    def solve_enabling(action: Action, assignment: dict[str, str]) -> tuple[list[dict[str, str]], dict[str, str], list[str]]:
+        """Finds the smallest enum combination that enables an action whose combinations are too many to enumerate."""
+        try:
+            world = find_bound_world(values, premises_of(action, assignment, None), action.free)
+            if world is None:
+                return [], {}, []
+            after, overflowing = action.apply(assignment)
+            if not overflowing and tested[id(action)][1]:
+                world = find_bound_world(values, premises_of(action, assignment, after), action.free)
+            return ([] if world is None else [world]), after, overflowing
+        except Undecided:
+            give_up(action)
+            return [{}], *action.apply(assignment)
+
+    def solve_breaking(action: Action, assignment: dict[str, str], after: dict[str, str], formula: Formula) -> dict[str, str] | None:
+        """Finds an enum combination that enables an action and breaks an invariant over its result."""
+        try:
+            return find_bound_world(values, [*premises_of(action, assignment, after), (Not(formula), {**assignment, **after})], action.free)
+        except Undecided:
+            give_up(action)
+            return None
 
     def enable(action: Action, assignment: dict[str, str]) -> tuple[list[dict[str, str]], dict[str, str], list[str]]:
         """Returns the enum combinations that enable an action in a configuration, its changes, and the counters that overflow."""
         key = (id(action), *(assignment[name] for name in reading[id(action)]))
         if key in enabled:
+            return enabled[key]
+        if id(action) in solved_actions:
+            enabled[key] = solve_enabling(action, assignment)
             return enabled[key]
         guard, later = tested[id(action)]
         # The guard reads fewer values than the changes and the conditions after them, so its result repeats across more configurations.
@@ -1819,8 +1893,8 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
             if not all(evaluate(condition, assignment, {}, index) for condition in own):
                 opened[guarded] = []
             else:
-                agreeing = grouped[id(action)].get(tuple(assignment[name] for name in overlaps[id(action)]), [])
-                opened[guarded] = [s for s in agreeing if all(evaluate(c, {**s, **assignment}, {}, index) for c in mixed_guard)]
+                combinations = consistent(action, assignment)
+                opened[guarded] = [s for s in combinations if all(evaluate(c, {**s, **assignment}, {}, index) for c in mixed_guard)]
         opening = opened[guarded]
         after, overflowing = action.apply(assignment) if opening else ({}, [])
         if opening and not overflowing:
@@ -1879,7 +1953,15 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
             for position, (invariant, formula, enums) in enumerate(mixed):
                 if position in broken:
                     continue
-                for scope in opening:
+                candidates = opening
+                # One enabling combination stands for all of them, so the solver looks for one that breaks the invariant.
+                if id(action) in solved_actions and enums <= set(action.free) | set(names):
+                    read = (id(action), position, *(assignment[name] for name in names if name in enums or name in reading[id(action)]))
+                    if read not in breaking:
+                        breaking[read] = solve_breaking(action, assignment, after, formula)
+                    found = breaking[read]
+                    candidates = [] if found is None else [found]
+                for scope in candidates:
                     result = {**scope, **assignment, **after}
                     if enums <= result.keys() and not evaluate(formula, result, {}, index):
                         broken.add(position)

@@ -5,7 +5,6 @@ from collections.abc import Sequence
 from typing import assert_never
 
 import z3
-from z3 import z3util
 
 from .kernel import Action, Assign
 from .model import (
@@ -168,6 +167,22 @@ def find_world(enums: dict[str, list[str]], formulas: list[Formula], names: list
     return smallest_model(solver, encoder, names, environment)
 
 
+def find_bound_world(
+    enums: dict[str, list[str]], constraints: list[tuple[Formula, dict[str, str]]], names: list[str]
+) -> dict[str, str] | None:
+    """Returns the smallest values of the names for which every formula holds, each formula reading other names as its bound values."""
+    encoder = Encoder(enums)
+    environment = {name: z3.Int(name) for name in names}
+    solver = timed_solver()
+    for name, variable in environment.items():
+        solver.add(encoder.domain(name, variable))
+    for formula, bound in constraints:
+        solver.add(encoder.encode(formula, environment, {key: value for key, value in bound.items() if key not in environment}))
+    if not decide(solver.check()):
+        return None
+    return smallest_model(solver, encoder, names, environment)
+
+
 Block = tuple[list[str], list[Formula]]
 
 
@@ -181,6 +196,8 @@ class TransitionSystem:
         self.openings = openings
         self.steps = steps
         self.fresh = 0
+        # The variables of the combinations that each block creates, which a rule quantifies over with its frames.
+        self.created: list[z3.ArithRef] = []
 
     def frame(self, tag: str) -> Environment:
         return {name: z3.Int(f"{name}@{tag}") for name in self.states}
@@ -192,6 +209,7 @@ class TransitionSystem:
         names, formulas = block
         self.fresh += 1
         world = {name: z3.Int(f"{name}#{self.fresh}") for name in names}
+        self.created += world.values()
         merged = {**environment, **world}
         return [*self.bounded(world), *(self.encoder.encode(formula, merged) for formula in formulas)], world
 
@@ -231,8 +249,12 @@ class TransitionSystem:
 
         def rule(head: z3.ExprRef, body: Sequence[z3.ExprRef | Constraint]) -> None:
             implication = z3.Implies(z3.And(body), head)
-            variables = [variable for variable in z3util.get_vars(implication) if z3.is_int(variable)]
+            # Walking the implication for its variables takes time that grows with its shared subterms, so the rule names the variables it created.
+            variables = [*before.values(), *after.values(), *self.created]
+            self.created = []
             fixedpoint.add_rule(z3.ForAll(variables, implication) if variables else implication)
+
+        self.created = []
 
         rule(reach(*before.values()), self.opening(before))
         for step in self.steps:

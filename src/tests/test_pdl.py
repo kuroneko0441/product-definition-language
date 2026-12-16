@@ -23,6 +23,7 @@ from pdl.checks import (
     compile_text,
     entering,
     kind_level,
+    open_worlds,
     without_unread_imports,
 )
 from pdl.cli import check_consistency, main
@@ -865,7 +866,38 @@ FLAGGED = (
 )
 
 
+MANY_INPUTS = (
+    "module m\nactor A\nPick : {Yes, No}\nGrade : {G1, G2, G3, G4}\n"
+    + "".join(f"F{number} : {{G1, G2, G3, G4}}\n" for number in range(1, 8))
+    + "E key (id) passive {\nid: Text\npick: Pick\nmarked: Pick var init No\n}\nscope E 2\n"
+    "S of E : {Idle, Done, Other} init Idle final {Done, Other}\n"
+    "S.Mark @A {\nS = Idle => S' = Other & this.marked' = Yes\nelse reject\n}\n"
+    "event Go @A {\n(some e in E: e.pick = Yes) & (all e in E: e.pick = Yes => e.S = Idle)"
+    + "".join(f" & F{number} != G4" for number in range(1, 8))
+    + " => all e in E: e.pick = Yes => e.S' = Done\nelse reject\n}\n"
+    "inv done_unmarked: all e in E: e.S = Done => e.marked = No\n"
+)
+
+
 class SystemSemanticsTest(unittest.TestCase):
+    def test_a_clause_with_too_many_combinations_to_enumerate_keeps_its_guard(self):
+        self.assertEqual(Counter(f.kind for f in unraced(check(parse_module(MANY_INPUTS)))), Counter())
+        broken = MANY_INPUTS.replace("(all e in E: e.pick = Yes => e.S = Idle)", "(all e in E: e.pick = Yes => e.S != Done)")
+        [finding] = unraced(check(parse_module(broken)))
+        self.assertEqual(finding.kind, "INVARIANT_VIOLATED")
+        self.assertIn("E1.S: Mark -> Go", finding.message)
+
+    def test_the_combinations_of_a_clause_leave_out_the_values_of_the_configuration(self):
+        text = MANY_INPUTS.replace("inv done_unmarked", "assume calm: all e in E: e.S = Done => F1 != G3\ninv done_unmarked")
+        module, _ = expand(parse_module(text))
+        index = Index(module)
+        fixed = {"E1.S", "E2.S", "E1.marked", "E2.marked"}
+        combinations, joint = open_worlds(index, {"F1"}, fixed)
+        assert combinations is not None
+        self.assertEqual(len(combinations), 4)
+        self.assertEqual(set(combinations[0]), {"F1"})
+        self.assertEqual(joint, [formula for formula, _ in index.invariant_terms])
+
     def test_findings_follow_the_declared_state_order(self):
         text = (
             "module m\nexternal Ext\nFlag : {On, Off}\n"
