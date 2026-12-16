@@ -258,6 +258,26 @@ LABELS = {
 
 
 MINIMUM_DUPLICATE_LENGTH = 12
+# Words that the lexer of a Mermaid state diagram reads as keywords in any case, so that a state id cannot be one of them.
+MERMAID_KEYWORDS = {
+    "accdescr",
+    "acctitle",
+    "class",
+    "classdef",
+    "click",
+    "default",
+    "direction",
+    "end",
+    "hide",
+    "href",
+    "left",
+    "note",
+    "right",
+    "scale",
+    "state",
+    "statediagram",
+    "style",
+}
 
 
 def cell(text: str) -> str:
@@ -491,6 +511,11 @@ def render_permissions(
     return lines
 
 
+def diagram_id(state: str) -> str:
+    """Returns the id of a state in a Mermaid state diagram, which a word that the diagram lexer reads as a keyword cannot be."""
+    return f"{state}_" if state.lower() in MERMAID_KEYWORDS else state
+
+
 def render_machines(
     module: Module, labels: dict[str, str], names: Names, language: str
 ) -> list[str]:
@@ -546,7 +571,7 @@ def render_machines(
         owner = path.rpartition(".")[0]
         owner = "" if owner == "this" else owner
         if language == "ko":
-            prefix = f"{owner}의 " if owner else ""
+            prefix = f"{names.show(owner)}의 " if owner else ""
             return f"{prefix}{names.show(name)} = {names.value(name, value)}"
         return f"{owner}.{name} = {value}" if owner else f"{name} = {value}"
 
@@ -565,7 +590,7 @@ def render_machines(
         instances = [(change.entity, change.variable), *((other, name) for name, other in change.others)]
         if language == "ko":
             each = ", ".join(f"{names.show(kind)} {name}" for kind, name in instances)
-            condition = "" if change.condition is None else f"{korean_condition(conjuncts(change.condition), names)} "
+            condition = "" if change.condition is None else f"{korean_condition(conjuncts(change.condition), names.within(bound))} "
             return f"{each}마다 {condition}{shown}"
         each = ", ".join(f"{kind} {name}" for kind, name in instances)
         condition = "" if change.condition is None else f" where {english_condition(conjuncts(change.condition), names)}"
@@ -580,14 +605,14 @@ def render_machines(
             lines += [machine.why, ""]
         lines += ["```mermaid", "stateDiagram-v2"]
         for state in machine.states:
-            if state_text(machine, state) != state:
-                lines.append(f'    state "{state_text(machine, state)}" as {state}')
-        lines.append(f"    [*] --> {machine.initial}")
+            if state_text(machine, state) != state or diagram_id(state) != state:
+                lines.append(f'    state "{state_text(machine, state)}" as {diagram_id(state)}')
+        lines.append(f"    [*] --> {diagram_id(machine.initial)}")
         for transition in machine.transitions:
             actor = f" ({', '.join(owner_text(a, module, names, language) for a in transition.actors)})" if transition.actors else ""
             event = event_text(machine, transition.event)
-            lines.append(f"    {transition.source} --> {transition.target}: {event}{actor}")
-        lines += [f"    {terminal} --> [*]" for terminal in machine.terminals]
+            lines.append(f"    {diagram_id(transition.source)} --> {diagram_id(transition.target)}: {event}{actor}")
+        lines += [f"    {diagram_id(terminal)} --> [*]" for terminal in machine.terminals]
         lines += ["```", ""]
         if machine.state_stored:
             shown_states = [
@@ -637,7 +662,7 @@ def render_machines(
         ]
         lines.append("")
         for transition in machine.transitions:
-            event_names = names.choosing(machine.parameters.get(transition.event, []), labels["chosen"])
+            event_names = names.choosing(machine.parameters.get(transition.event, []), labels["chosen"]).within({"this": machine.entity})
             source = state_text(machine, transition.source)
             target = state_text(machine, transition.target)
             event = event_text(machine, transition.event)
@@ -690,7 +715,7 @@ def render_machines(
                 note = assumption_text(handling.assumes, module, labels)
                 guard = ""
                 if handling.conditions:
-                    event_names = names.choosing(machine.parameters.get(handling.event, []), labels["chosen"])
+                    event_names = names.choosing(machine.parameters.get(handling.event, []), labels["chosen"]).within({"this": machine.entity})
                     guard = (
                         f" ({korean_condition(handling.conditions, event_names)})"
                         if language == "ko"
@@ -939,7 +964,9 @@ def render(module: Module, findings: list[Finding], language: str = "ko", draft:
             lines.append(f"- {invariant.why or invariant.name}{assumption_text(invariant.assumes, module, labels)}")
             lines += cited(invariant.citation, labels)
         lines.append("")
-    races = [narrate(finding.witness, names, language) for finding in findings if finding.kind == "RACE" and finding.witness]
+    races = list(
+        dict.fromkeys(narrate(finding.witness, names, language) for finding in findings if finding.kind == "RACE" and finding.witness)
+    )
     if races:
         lines += [f"## {labels['races']}", ""] + [f"- {race}" for race in races] + [""]
     machines = {machine.name: machine for machine in module.machines}

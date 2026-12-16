@@ -4,11 +4,16 @@ from copy import copy
 from typing import assert_never
 
 from .ground import chosen_variable
-from .model import And, Atom, Can, Count, Eventually, Exists, ForAll, Formula, Implies, InSet, Module, Not, Or, Parameter, Rule
+from .model import And, Atom, Can, Count, Eventually, Exists, ForAll, Formula, Implies, InSet, Module, Not, Or, Parameter, Rule, is_number
 
 HANGUL_FIRST = 0xAC00
 HANGUL_LAST = 0xD7A3
 FINAL_CONSONANT_SLOTS = 28
+# Digits whose Korean reading ends in a consonant: 영, 일, 삼, 육, 칠, 팔, and the 십, 백, 천, 만 that a trailing 0 reads as.
+DIGITS_WITH_FINAL_CONSONANT = set("013678")
+# Capital letters whose Korean reading ends in a consonant: 엘, 엠, 엔, 알.
+LETTERS_WITH_FINAL_CONSONANT = set("LMNR")
+CLOSING_MARKS = " '\"`"
 
 
 class Names:
@@ -17,8 +22,15 @@ class Names:
         self.field_types = {(e.name, n): t for e in module.entities for n, t in e.fields}
         self.field_labels: dict[tuple[str, str], str] = {}
         self.constants = {constant.name for constant in module.constants}
+        self.entities = {entity.name for entity in module.entities}
         self.chosen: dict[str, str] = {}
+        # The entity or enum of each name that a path or a value may start with, such as this or the variable of a quantifier.
+        self.bound: dict[str, str] = {}
+        self.korean = language == "ko"
         self.event_labels: dict[tuple[str, str], str] = {}
+        # Every event as its machine and its name, with an empty machine for an event without a machine.
+        self.events = [(machine.name, event) for machine in module.machines for event in machine.events]
+        self.events += [("", request.name) for request in module.requests]
         self.parameter_types = {
             chosen_variable(machine.name, event, parameter.name): parameter.type.removesuffix("?")
             for machine in module.machines
@@ -79,6 +91,9 @@ class Names:
                 self.event_labels[(machine.name, event)] = event_label
 
     def show(self, name: str) -> str:
+        walked = self.walk(name) if "." in name else None
+        if walked:
+            return "의 ".join(walked[0])
         return self.labels.get(name) or name
 
     def field(self, entity: str, attribute: str) -> str:
@@ -86,10 +101,50 @@ class Names:
         type_name = self.field_types.get((entity, attribute), attribute).removesuffix("?").removeprefix("list ")
         return label or self.show(type_name)
 
+    def event(self, machine: str, event: str) -> str:
+        return self.event_labels.get((machine, event)) or event
+
+    def shared(self, wording: str) -> bool:
+        """Tells whether several events read as the same wording, so that a sentence has to name their machines."""
+        return sum(1 for machine, event in self.events if self.event(machine, event) == wording) > 1
+
+    def within(self, bound: dict[str, str]) -> "Names":
+        """Returns a copy that reads each name of bound, such as this, as an instance or a value of the set that it maps to."""
+        scoped = copy(self)
+        scoped.bound = {**self.bound, **{name: kind for name, kind in bound.items() if kind}}
+        return scoped
+
+    def walk(self, path: str) -> tuple[list[str], str] | None:
+        """Returns the wording of each step of a path that starts with a bound name, and the type or machine that the path ends at."""
+        head, *members = path.split(".")
+        if not self.korean or head not in self.bound:
+            return None
+        kind = self.bound[head]
+        parts = [] if head == "this" else [self.chosen.get(head, head)]
+        for member in members:
+            if (kind, member) in self.field_types:
+                field_type = self.field_types[(kind, member)].removesuffix("?").removeprefix("list ")
+                parts.append(self.field_labels.get((kind, member)) or self.labels.get(field_type) or member)
+                kind = field_type
+            else:
+                parts.append(self.show(member))
+                kind = member
+        return parts, kind
+
+    def refers(self, value: str) -> bool:
+        """Tells whether a value names an instance through a bound name rather than a value of an enum."""
+        return value.split(".")[0] in self.bound
+
     def value(self, variable: str, value: str) -> str:
         if value in self.chosen:
             return self.chosen[value]
-        return self.value_labels.get((variable, value)) or (self.show(value) if value in self.constants else value)
+        if value == "this" and "this" in self.bound:
+            return f"이 {self.show(self.bound['this'])}"
+        if self.refers(value):
+            return self.show(value)
+        walked = self.walk(variable) if "." in variable else None
+        kind = walked[1] if walked else self.bound.get(variable, variable)
+        return self.value_labels.get((kind, value)) or (self.show(value) if value in self.constants else value)
 
     def choosing(self, parameters: list[Parameter], prefix: str) -> "Names":
         """Returns a copy that names each parameter of an event by the prefix and the label of the set that it ranges over."""
@@ -99,22 +154,31 @@ class Names:
         chosen.labels = dict(self.labels)
         chosen.value_labels = dict(self.value_labels)
         chosen.chosen = dict(self.chosen)
+        chosen.bound = dict(self.bound)
         for parameter in parameters:
             base = parameter.type.removesuffix("?")
             wording = f"{prefix} {self.show(base)}"
             chosen.labels[parameter.name] = wording
             chosen.chosen[parameter.name] = wording
+            if base in self.entities:
+                chosen.bound[parameter.name] = base
             labels = {(parameter.name, value): label for (owner, value), label in self.value_labels.items() if owner == base}
             chosen.value_labels.update(labels)
         return chosen
 
 
 def has_final_consonant(text: str) -> bool:
-    for character in reversed(text):
-        code = ord(character)
-        if HANGUL_FIRST <= code <= HANGUL_LAST:
-            return (code - HANGUL_FIRST) % FINAL_CONSONANT_SLOTS != 0
-    return False
+    """Tells whether a text ends in a consonant as Korean reads it, reading digits and capital letters by their names and skipping a closing parenthetical."""
+    text = text.rstrip(CLOSING_MARKS)
+    if text.endswith(")") and "(" in text:
+        return has_final_consonant(text[: text.rindex("(")])
+    if not text:
+        return False
+    last = text[-1]
+    code = ord(last)
+    if HANGUL_FIRST <= code <= HANGUL_LAST:
+        return (code - HANGUL_FIRST) % FINAL_CONSONANT_SLOTS != 0
+    return last in DIGITS_WITH_FINAL_CONSONANT or last in LETTERS_WITH_FINAL_CONSONANT
 
 
 def attach(text: str, with_consonant: str, without_consonant: str) -> str:
@@ -159,32 +223,81 @@ def formula_text(formula: Formula, parent: int = 0) -> str:
     return f"({text})" if parent > level else text
 
 
-def korean_condition(conditions: list[Formula], names: Names) -> str:
-    phrases = []
-    for position, condition in enumerate(conditions):
-        last = position == len(conditions) - 1
-        if isinstance(condition, InSet):
-            subject = attach(names.show(condition.left), "이", "가")
-            options = " 또는 ".join(f"'{names.value(condition.left, v)}'" for v in condition.values)
-            phrases.append(f"{subject} {options}" + ("일 때" if last else "이고"))
-        elif isinstance(condition, Atom) and condition.operator == "!=":
-            subject = attach(names.show(condition.left), "이", "가")
-            shown = names.value(condition.left, condition.right)
-            phrases.append(
-                f"{subject} '{shown}'" + ("이" if has_final_consonant(shown) else "가") + (" 아닐 때" if last else " 아니고")
-            )
-        elif isinstance(condition, Atom) and condition.operator == "=":
-            subject = attach(names.show(condition.left), "이", "가")
-            shown = names.value(condition.left, condition.right)
-            phrases.append(f"{subject} '{shown}'" + ("일 때" if last else "이고"))
-        elif isinstance(condition, Atom) and "." not in condition.left + condition.right:
-            subject = attach(names.show(condition.left), "이", "가")
-            shown = names.value(condition.left, condition.right)
-            closing, joining = KOREAN_ORDERINGS[condition.operator]
-            phrases.append(f"{subject} '{shown}'" + (closing if last else joining))
+def operand(names: Names, left: str, right: str) -> str:
+    """Names the right side of a comparison, quoting a value of an enum and leaving an instance, a number, or a constant bare."""
+    shown = names.value(left, right)
+    if is_number(right) or right in names.constants or right == "this" or names.refers(right):
+        return shown
+    return f"'{shown}'"
+
+
+def labeled_formula(formula: Formula, names: Names, parent: int = 0) -> str:
+    """Writes a formula with its symbols and with the labels of the names that it reads."""
+    if isinstance(formula, Atom):
+        return f"{names.show(formula.left)} {SYMBOLS.get(formula.operator, formula.operator)} {operand(names, formula.left, formula.right)}"
+    if isinstance(formula, InSet):
+        return f"{names.show(formula.left)} ∈ {{{', '.join(operand(names, formula.left, v) for v in formula.values)}}}"
+    if isinstance(formula, Not):
+        return f"¬({labeled_formula(formula.operand, names)})"
+    if isinstance(formula, (Can, Eventually)):
+        return f"{'can' if isinstance(formula, Can) else 'eventually'} ({labeled_formula(formula.operand, names)})"
+    if isinstance(formula, (ForAll, Exists, Count)):
+        inner = names.within({formula.variable: formula.enum})
+        each = f"{formula.variable} ∈ {names.show(formula.enum)} : {labeled_formula(formula.body, inner)}"
+        if isinstance(formula, Count):
+            return f"count({each}) {SYMBOLS.get(formula.operator, formula.operator)} {names.value('', formula.bound)}"
+        text = f"{'∀' if isinstance(formula, ForAll) else '∃'} {each}"
+        return f"({text})" if parent else text
+    level = PRECEDENCE[type(formula)]
+    if isinstance(formula, Implies):
+        text = f"{labeled_formula(formula.premise, names, level + 1)} ⇒ {labeled_formula(formula.conclusion, names, level)}"
+    elif isinstance(formula, (And, Or)):
+        joiner = " ∧ " if isinstance(formula, And) else " ∨ "
+        text = joiner.join(labeled_formula(operand, names, level + 1) for operand in formula.operands)
+    else:
+        assert_never(formula)
+    return f"({text})" if parent > level else text
+
+
+def flattened(conditions: list[Formula]) -> list[Formula]:
+    """Splits the conjunctions of a list of conditions and turns a negated comparison into the opposite comparison."""
+    result: list[Formula] = []
+    for condition in conditions:
+        if isinstance(condition, And):
+            result += flattened(condition.operands)
+        elif isinstance(condition, Not) and isinstance(condition.operand, Atom) and condition.operand.operator in ("=", "!="):
+            atom = condition.operand
+            result.append(Atom(atom.left, "!=" if atom.operator == "=" else "=", atom.right))
         else:
-            phrases.append(f"`{formula_text(condition)}` 조건이 " + ("성립할 때" if last else "성립하고"))
-    return " ".join(phrases)
+            result.append(condition)
+    return result
+
+
+def korean_phrase(condition: Formula, names: Names, last: bool) -> str:
+    """Words one condition, ending it to close the clause when it is the last one and to join the next one otherwise."""
+    negated = isinstance(condition, Not) and isinstance(condition.operand, InSet)
+    inner = condition.operand if isinstance(condition, Not) else condition
+    if isinstance(inner, InSet):
+        subject = attach(names.show(inner.left), "이", "가")
+        options = " 또는 ".join(operand(names, inner.left, v) for v in inner.values)
+        if negated:
+            return f"{subject} {attach(options, '이', '가')}" + (" 아닐 때" if last else " 아니고")
+        return f"{subject} {options}" + ("일 때" if last else "이고")
+    if isinstance(condition, Atom) and (condition.operator in ("=", "!=") or "." not in condition.right):
+        subject = attach(names.show(condition.left), "이", "가")
+        shown = operand(names, condition.left, condition.right)
+        if condition.operator == "!=":
+            return f"{subject} {attach(shown, '이', '가')}" + (" 아닐 때" if last else " 아니고")
+        if condition.operator == "=":
+            return f"{subject} {shown}" + ("일 때" if last else "이고")
+        closing, joining = KOREAN_ORDERINGS[condition.operator]
+        return f"{subject} {shown}" + (closing if last else joining)
+    return f"`{labeled_formula(condition, names)}` 조건이 " + ("성립할 때" if last else "성립하고")
+
+
+def korean_condition(conditions: list[Formula], names: Names) -> str:
+    conditions = flattened(conditions)
+    return " ".join(korean_phrase(condition, names, position == len(conditions) - 1) for position, condition in enumerate(conditions))
 
 
 def english_condition(conditions: list[Formula], names: Names) -> str:
@@ -206,6 +319,7 @@ def english_condition(conditions: list[Formula], names: Names) -> str:
 
 def korean_sentence(rule: Rule, names: Names) -> str:
     permit = rule.effect == "permit"
+    names = names.within({"this": rule.resource if rule.resource in names.entities else ""})
     if rule.actor == "*":
         subject = "누구나" if permit else "누구도"
     else:
@@ -215,7 +329,9 @@ def korean_sentence(rule: Rule, names: Names) -> str:
     if rule.action == "*":
         predicate = f"{resource}에 대한 모든 동작을 {ending}"
     else:
-        predicate = f"{attach(resource, '을', '를')} {names.show(rule.action)}{ending}"
+        # An action labeled after its resource, such as "세션 생성" on "세션", reads the resource once.
+        action = names.show(rule.action).removeprefix(f"{resource} ")
+        predicate = f"{attach(resource, '을', '를')} {action}{ending}"
     clause = korean_condition(rule.conditions, names) + ", " if rule.conditions else ""
     sentence = f"{clause}{subject} {predicate}"
     if permit and rule.requires:

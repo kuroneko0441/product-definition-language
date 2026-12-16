@@ -29,8 +29,8 @@ from pdl.checks import (
 from pdl.cli import check_consistency, main
 from pdl.ground import expand
 from pdl.model import TIME_ACTOR
-from pdl.narrate import narrate, narrate_refusal
-from pdl.prose import Names
+from pdl.narrate import Teller, narrate, narrate_refusal
+from pdl.prose import Names, has_final_consonant
 from pdl.diff import compare_trees
 from pdl.scenarios import generate
 from pdl.project import beside, compare, load
@@ -984,7 +984,7 @@ class FormulaTest(unittest.TestCase):
     def test_a_formula_guard_is_rendered_as_a_formula(self):
         module = parse_module(GUARDED.replace("G = Off =>", "(G = Off | G = On => G = Off) =>"))
         self.assertIn("when `G = Off ∨ G = On ⇒ G = Off` holds", render(module, check(module), "en"))
-        self.assertIn("`G = Off ∨ G = On ⇒ G = Off` 조건이 성립할 때", render(module, check(module), "ko"))
+        self.assertIn("`G = 'Off' ∨ G = 'On' ⇒ G = 'Off'` 조건이 성립할 때", render(module, check(module), "ko"))
 
     def test_some_ranges_over_the_same_sets_as_all(self):
         base = "module m\nactor U\nD : {P, Q} init P final {Q}\nD.Go @U {\nD = P => D' = Q\nelse reject\n}\nconst c : 1..2\n"
@@ -1511,7 +1511,7 @@ class ChangeTest(unittest.TestCase):
         self.assertIn("- Changed by other events: Label.Clear -> Dropped", english)
         labels = 'text {\nRun "재현 실행"\nBaseline "기준"\nBaseline.No "아님"\nBaseline.Set "지정"\n}\n'
         module = parse_module(BASELINE.replace("Run2.Baseline", "") + labels)
-        self.assertIn("(함께 변경: 재현 실행 r마다 r가 'this'가 아닐 때 기준 = 아님)", render(module, check(module)))
+        self.assertIn("(함께 변경: 재현 실행 r마다 r가 이 재현 실행이 아닐 때 기준 = 아님)", render(module, check(module)))
         self.assertIn("(also changes: every Run r where r is not this: Baseline = No)", render(module, check(module), "en"))
         named = parse_module(BASELINE.replace(BASELINE_CHANGE, "Run2.Baseline' = No & (all r in Run: r.id' = No) & ") + labels)
         self.assertIn("(함께 변경: Run2의 기준 = 아님, 모든 재현 실행: Text = No)", render(named, []))
@@ -1739,8 +1739,8 @@ class ConstantTest(unittest.TestCase):
         document = render(module, findings)
         self.assertIn("- 잠금 횟수: 1 ~ 4 (가정: 잠금 횟수)", document)
         self.assertIn("(0 ~ 잠금 횟수)", document)
-        self.assertIn("'Active' 상태에서 Tries가 '잠금 횟수'보다 작을 때 'Fail'가 일어나면", document)
-        self.assertIn("'Active' 상태에서 Tries가 '잠금 횟수'일 때 'Fail'가 일어나면", document)
+        self.assertIn("'Active' 상태에서 Tries가 잠금 횟수보다 작을 때 'Fail'가 일어나면", document)
+        self.assertIn("'Active' 상태에서 Tries가 잠금 횟수일 때 'Fail'가 일어나면", document)
         self.assertIn("In Active when Tries is less than limit, Fail moves to Active.", render(module, findings, "en"))
 
 
@@ -3155,6 +3155,96 @@ class RenderTest(unittest.TestCase):
         self.assertIn("A --> B: Go (Ext)", document)
         self.assertIn("B --> [*]", document)
 
+    def test_a_state_named_like_a_mermaid_keyword_gets_another_id_in_the_diagram(self):
+        text = (
+            "module m\nexternal Ext\nM : {Default, Note, Done} init Default final {Done}\n"
+            "M.Go @Ext {\n    M = Default => M' = Note\n    M = Note => M' = Done\n}\n"
+            "text {\n    M.Default \"처음 배치\"\n}\n"
+        )
+        module = parse_module(text)
+        diagram = render(module, check(module)).split("```mermaid\n")[1].split("```")[0]
+        self.assertIn('    state "처음 배치" as Default_\n', diagram)
+        self.assertIn('    state "Note" as Note_\n', diagram)
+        self.assertIn("    [*] --> Default_\n", diagram)
+        self.assertIn("    Default_ --> Note_: Go (Ext)\n", diagram)
+        self.assertIn("    Done --> [*]\n", diagram)
+
+    def test_a_rule_names_the_fields_of_its_entity_by_their_labels(self):
+        module = parse_module(PORTAL)
+        document = render(module, check(module))
+        self.assertIn("- 포털이 '제약사 포털'일 때, 제약사 대표 담당자는 AI 분류 세션을 생성할 수 있다.", document)
+        self.assertIn(
+            "- 포털이 'CSO 포털'이고 `∃ p ∈ EDI 사진 : p의 세션 = 이 AI 분류 세션 ∧ p의 보낸 포털 = 'CSO 포털'` 조건이 성립할 때,"
+            " 법인 CSO는 AI 분류 세션을 생성할 수 있다.",
+            document,
+        )
+        self.assertIn(
+            "- `¬(포털 = 'CSO 포털' ∧ (∃ p ∈ EDI 사진 : p의 세션 = 이 AI 분류 세션 ∧ p의 보낸 포털 = 'CSO 포털'))` 조건이 성립할 때,"
+            " 법인 CSO는 AI 분류 세션을 생성할 수 없다.",
+            document,
+        )
+
+    def test_a_conjunction_inside_a_condition_reads_as_separate_conditions(self):
+        text = (
+            "module m\nactor X\naction Do\nR {}\nA : {On, Off}\nB : {On, Off}\n"
+            "pred both(): A = On & B != Off\npermit X Do R: both()\nforbid X Do R: !both()\n"
+            "text {\n    A \"첫 스위치\"\n    B \"둘째 스위치\"\n    A.On \"켜짐\"\n    B.Off \"꺼짐\"\n}\n"
+        )
+        module = parse_module(text)
+        document = render(module, check(module))
+        self.assertIn("- 첫 스위치가 '켜짐'이고 둘째 스위치가 '꺼짐'이 아닐 때, X는 R을 Do할 수 있다.", document)
+        self.assertIn("- `¬(첫 스위치 = '켜짐' ∧ 둘째 스위치 ≠ '꺼짐')` 조건이 성립할 때, X는 R을 Do할 수 없다.", document)
+
+    def test_a_particle_follows_the_sound_of_the_last_letter(self):
+        cases = {
+            "법인 CSO": False,
+            "OCR": True,
+            "EDI": False,
+            "이벤트 10": True,
+            "단계 2": False,
+            "eum": False,
+            "'요청됨'": True,
+            "예약 (Booking)": True,
+            "": False,
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(has_final_consonant(text), expected)
+
+
+PORTAL = """module m
+actor Master
+actor Cso
+action Start by (Master, Cso) on (Session)
+Portal : {PharmaPortal, CsoPortal}
+Session key (id) {
+    id: Text
+    portal: Portal fixed
+}
+Photo key (id) {
+    id: Text
+    session: Session fixed
+    sent: Portal fixed
+}
+scope Session 1
+scope Photo 2
+permit Master Start Session: this.portal = PharmaPortal
+permit Cso Start Session: this.portal = CsoPortal & (some p in Photo: p.session = this & p.sent = CsoPortal)
+forbid Cso Start Session: !(this.portal = CsoPortal & (some p in Photo: p.session = this & p.sent = CsoPortal))
+forbid Master Start Session: this.portal = CsoPortal
+text {
+    Master "제약사 대표 담당자"
+    Cso "법인 CSO"
+    Start "AI 분류 세션 생성"
+    Session "AI 분류 세션"
+    Session.portal "포털"
+    Photo "EDI 사진"
+    Photo.session "세션"
+    Photo.sent "보낸 포털"
+    Portal.PharmaPortal "제약사 포털"
+    Portal.CsoPortal "CSO 포털"
+}
+"""
 
 LEVELED = (
     "module m\nexternal Ext\nM : {A, B} init A final {B}\nM.Go @Ext {\nM = A => M' = B\n}\n"
@@ -3916,8 +4006,8 @@ class RequestTest(unittest.TestCase):
             "- 꼭짓점이 '유효하지 않음'일 때 받아들이지 않는다.\n  - 근거: 꼭짓점이 잘못되면 맞추지 않는다.\n"
             "- 그 밖에는 받아들인다. (주체: 자세 라벨 권한을 가진 계정, 자세 검수 권한을 가진 계정)\n\n"
             "### 선택 작업 재개\n\n고른 작업을 한꺼번에 대기로 되돌린다.\n\n"
-            "- `∀ t ∈ Task : t.picked = Yes ⇒ t.Flow ∈ {Waiting, Done}` 조건이 성립할 때 다음을 변경한다: "
-            "작업 t마다 t.picked가 'Yes'일 때 흐름 = 대기. (주체: 작업 재개 권한을 가진 계정)\n"
+            "- `∀ t ∈ 작업 : t의 picked = 'Yes' ⇒ t의 흐름 ∈ {'대기', 'Done'}` 조건이 성립할 때 다음을 변경한다: "
+            "작업 t마다 t의 picked가 'Yes'일 때 흐름 = 대기. (주체: 작업 재개 권한을 가진 계정)\n"
             "- 그 밖에는 받아들이지 않는다.\n",
             korean,
         )
@@ -4660,7 +4750,7 @@ class CopiedFieldTest(unittest.TestCase):
         module = parse_module(COPIES + labels)
         korean = render(module, check(module))
         self.assertIn("(값 변경: 보관한 표시 = 표시)", korean)
-        self.assertIn("행 r, 행 s마다 r가 's'가 아니고 s.Line가 'Present'일 때 본 표시 = s의 표시", korean)
+        self.assertIn("행 r, 행 s마다 r가 s가 아니고 s의 행 상태가 'Present'일 때 본 표시 = s의 표시", korean)
         english = render(module, check(module), "en")
         self.assertIn("this.flag", english)
         self.assertIn("every Row r, Row s where r is not s and s.Line is Present: Flag = s.flag", english)
@@ -4862,6 +4952,38 @@ text {
 """
 
 
+RACING_INSTANCES = """module m
+actor Customer
+Session key (id) {
+    id: Text
+}
+scope Session 2
+Channel : {Web, App}
+Login of Session : {Out, In} init Out cyclic
+Login.SignIn @Customer {
+    Login = Out & Channel = Web => Login' = In
+    else reject
+}
+Login.SignOut @Customer {
+    Login = In => Login' = Out
+    else reject
+}
+Login.Expire @time {
+    Login = In => Login' = Out
+    else reject
+}
+text {
+    Customer "고객"
+    Session "세션"
+    Channel "접속 경로"
+    Login "로그인 상태"
+    Login.SignIn "로그인"
+    Login.SignOut "로그아웃"
+    Login.Expire "만료"
+}
+"""
+
+
 class RaceTest(unittest.TestCase):
     def test_two_actors_whose_order_changes_the_outcome_race(self):
         findings = check(parse_module(RACING))
@@ -4874,9 +4996,33 @@ class RaceTest(unittest.TestCase):
         self.assertEqual(
             narrate(witness, Names(parse_module(RACING), "ko"), "ko"),
             "시작 상태에서 고객의 '예약 취소'와 직원의 '예약 확정'을 함께 요청하면 처리 순서에 따라 결과가 상이하다."
-            " 고객의 '예약 취소' 다음 직원의 '예약 확정' 순서이면 직원의 '예약 확정'은 처리되지 않는다."
-            " 직원의 '예약 확정' 다음 고객의 '예약 취소' 순서이면 예약이 '취소됨'인 상태가 된다.",
+            " '예약 취소'를 먼저 처리하면 '예약 확정'은 처리되지 않는다."
+            " '예약 확정'을 먼저 처리하면 예약이 '취소됨'인 상태가 된다.",
         )
+
+    def test_a_race_that_refuses_either_second_event_says_that_the_first_one_wins(self):
+        text = (
+            "module m\nactor Staff\nactor Customer\nM : {A, B, C} init A final {B, C}\n"
+            "M.Go @Staff {\n    M = A => M' = B\n    else reject\n}\n"
+            "M.Stop @Customer {\n    M = A => M' = C\n    else reject\n}\n"
+        )
+        (finding,) = check(parse_module(text))
+        assert finding.witness is not None
+        self.assertEqual(
+            narrate(finding.witness, Names(parse_module(text), "ko"), "ko"),
+            "시작 상태에서 Staff의 'Go'와 Customer의 'Stop'를 함께 요청하면 먼저 처리한 요청만 처리된다.",
+        )
+
+    def test_a_race_names_the_path_by_its_events_and_ignores_the_values_of_the_guards(self):
+        module = parse_module(RACING_INSTANCES)
+        races = [finding.witness for finding in check(module) if finding.kind == "RACE" and finding.witness and finding.witness.steps]
+        told = [narrate(witness, Names(module, "ko"), "ko") for witness in races]
+        self.assertIn(
+            "'로그인' 뒤에 시간 경과의 '만료'와 고객의 '로그아웃'을 함께 요청하면 먼저 처리한 요청만 처리된다.",
+            told,
+        )
+        self.assertNotIn("Session", "".join(told))
+        self.assertNotIn("(", "".join(told))
 
     def test_an_order_that_returns_to_the_start_changes_nothing(self):
         text = (
@@ -4902,6 +5048,11 @@ class RaceTest(unittest.TestCase):
         assert finding.witness is not None
         self.assertEqual([order.outcome for order in finding.witness.orders], [{"Stop": "Requested"}, {"Run": "Cancelled", "Stop": "Requested"}])
         self.assertNotIn("refuses", finding.message)
+        self.assertEqual(
+            narrate(finding.witness, Names(parse_module(text), "ko"), "ko"),
+            "'Start' 뒤에 Worker의 'Recover'와 Editor의 'Request'를 함께 요청하면 처리 순서에 따라 결과가 상이하다."
+            " 'Recover'를 먼저 처리하면 Run가 'Running'인 상태가 된다. 'Request'를 먼저 처리하면 Run가 'Cancelled'인 상태가 된다.",
+        )
 
     def test_events_of_one_actor_do_not_race(self):
         same = RACING.replace("Booking.Confirm @Staff", "Booking.Confirm @Customer")
@@ -4911,6 +5062,21 @@ class RaceTest(unittest.TestCase):
         module = parse_module(RACING)
         document = render(module, check(module), "ko")
         self.assertIn("## 동시 요청\n\n- 시작 상태에서 고객의 '예약 취소'와", document)
+
+    def test_the_document_lists_races_that_read_the_same_once(self):
+        module = parse_module(RACING)
+        (finding,) = check(module)
+        races = render(module, [finding, finding]).split("## 동시 요청\n\n")[1].split("\n\n")[0].splitlines()
+        self.assertEqual(len(races), 1)
+
+    def test_a_race_numbers_the_instances_only_when_it_names_several(self):
+        module = parse_module(RACING_INSTANCES)
+        teller = Teller(Names(module, "ko"), True, ["Session1.Login", "Session2.Login"])
+        self.assertEqual(teller.owner("Session1.Login"), "세션 1 로그인 상태")
+        self.assertEqual(teller.event(Step("SignOut", "Session2.Login", ["Customer"], {})), "세션 2 로그아웃")
+        single = Teller(Names(module, "ko"), True, ["Session1.Login"])
+        self.assertEqual(single.owner("Session1.Login"), "로그인 상태")
+        self.assertEqual(single.value("", "Session1"), "세션")
 
 
 CASES = Path(__file__).parent / "cases"
@@ -5097,13 +5263,11 @@ class NarrativeTest(unittest.TestCase):
         )
         self.assertEqual(
             narrate(witness, Names(module, "ko"), "ko"),
-            "정답 편집의 'OcrReportPhoto1 보고 원인 기록' (원인 '반사') 순서로 진행하면"
-            " OcrReportPhoto1 보고가 '열림', OcrReportPhoto1 원인이 '반사'인 상태가 된다.",
+            "정답 편집의 '원인 기록' (원인 '반사') 순서로 진행하면 보고가 '열림', 원인이 '반사'인 상태가 된다.",
         )
         self.assertEqual(
             narrate(witness, Names(module, "en"), "en"),
-            "After EditGroundTruth: OcrReportPhoto1 Report RecordCause (Cause Glare),"
-            " OcrReportPhoto1 Report is Open and OcrReportPhoto1 cause is Glare.",
+            "After EditGroundTruth: RecordCause (Cause Glare), Report is Open and cause is Glare.",
         )
 
     def test_a_case_without_events_is_retold_as_a_condition(self):
@@ -5124,9 +5288,9 @@ class NarrativeTest(unittest.TestCase):
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 main(["build", str(path), "--draft", "--output", directory])
-            self.assertIn("\n    정답 편집의 'OcrReportPhoto1 보고 원인 기록'", output.getvalue())
+            self.assertIn("\n    정답 편집의 '원인 기록'", output.getvalue())
             draft = (Path(directory) / "photos.draft.md").read_text(encoding="utf-8")
-            self.assertIn("\n  - 정답 편집의 'OcrReportPhoto1 보고 원인 기록'", draft)
+            self.assertIn("\n  - 정답 편집의 '원인 기록'", draft)
 
     def test_analysis_enumerates_a_module_that_no_check_enumerates(self):
         module = parse_module(CAUSES)
