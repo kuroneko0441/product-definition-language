@@ -404,6 +404,17 @@ class Premise:
 
 
 @dataclass
+class Binding:
+    """A definition of a field without a mark or of an enum variable as the value of the case whose formula holds, or the else value."""
+
+    line: int
+    # The enum variable or the path <Entity>.<field> of the field that the definition binds.
+    target: str
+    cases: list[tuple["Formula", str]]
+    otherwise: str
+
+
+@dataclass
 class Assertion:
     line: int
     name: str
@@ -429,6 +440,7 @@ class Module:
     rules: list[Rule] = field(default_factory=list)
     invariants: list[Invariant] = field(default_factory=list)
     premises: list[Premise] = field(default_factory=list)
+    bindings: list[Binding] = field(default_factory=list)
     assertions: list[Assertion] = field(default_factory=list)
     machines: list[Machine] = field(default_factory=list)
     requests: list[Request] = field(default_factory=list)

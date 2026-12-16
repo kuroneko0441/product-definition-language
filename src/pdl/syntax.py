@@ -12,6 +12,7 @@ from .model import (
     And,
     Assertion,
     Atom,
+    Binding,
     Call,
     Can,
     Change,
@@ -75,7 +76,7 @@ UNKNOWN_ATTRIBUTES = ("label", "source", "provisional", "verified", "open")
 UNKNOWN_FLAGS = ("verified", "open")
 IMPORTED_KINDS = (
     "enum", "entity", "term", "actor", "action", "external", "permission", "unknown", "machine", "counter", "const", "assume", "event",
-    "pred", "fun", "derive",
+    "pred", "fun", "derive", "define",
 )
 LABELED = (TermDefinition, EnumDefinition, EntityDefinition, Declaration, Machine, Constant, Derivation, Screen, Request)
 OUTCOMES = ("reject", "ignore", "accept")
@@ -560,6 +561,7 @@ class Parser:
             "permit": self.rule,
             "forbid": self.rule,
             "assume": self.premise,
+            "define": self.binding,
             "inv": self.invariant,
             "prop": self.assertion,
             "fair": self.fairness,
@@ -901,6 +903,28 @@ class Parser:
         formula = self.implication()
         module.premises.append(Premise(line, name, formula, assumes=self.assumptions()))
         module.definitions.append(("assume", name, line))
+
+    def binding(self, module: Module) -> None:
+        line = self.expect("define").line
+        target = self.word()
+        if self.accept("."):
+            target += "." + self.word()
+        self.expect("{")
+        cases: list[tuple[Formula, str]] = []
+        while not self.accept("else"):
+            if self.at("}"):
+                raise PdlSyntaxError(line, f"define {target} ends with else and the value that holds when no case does")
+            if self.at("all") or self.at("some"):
+                message = "a quantifier extends as far to the right as it can, so a case that starts with one takes parentheses"
+                raise PdlSyntaxError(line, message)
+            formula = self.disjunction()
+            self.expect("=>")
+            cases.append((formula, self.word()))
+        otherwise = self.word()
+        self.expect("}")
+        module.bindings.append(Binding(line, target, cases, otherwise))
+        # The enum or the field that a define binds keeps its own name, so the define takes a name of its own.
+        module.definitions.append(("define", f"define {target}", line))
 
     def invariant(self, module: Module) -> None:
         line, name = self.named_formula("inv")
@@ -1438,6 +1462,7 @@ def merge_imports(module: Module, source: Path, files: ImportedFiles, closures: 
         module.requests += fresh(imported.requests)
         module.constants += fresh(imported.constants)
         module.premises += fresh(imported.premises)
+        module.bindings += fresh(imported.bindings)
         module.derivations += fresh(imported.derivations)
         module.rules += fresh(imported.rules)
         for name, count in imported.scopes.items():

@@ -2,9 +2,9 @@
 
 import operator
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
-from itertools import product
+from itertools import combinations, islice, product
 from pathlib import Path
 from typing import assert_never
 
@@ -160,6 +160,8 @@ class System:
     fair: set[str] = field(default_factory=set)
     # Each move names the position of its action in actions and the parameter values that the move chose.
     moves: dict[tuple, list[Move]] = field(default_factory=dict)
+    # The imported values that the module never reads, which differ between configurations that one configuration stands for.
+    hidden: set[str] = field(default_factory=set)
 
     def assignment(self, config: tuple) -> dict[str, str]:
         return dict(zip(self.names, config))
@@ -576,17 +578,21 @@ def without_unread_imports(module: Module) -> Module:
     included: set[str] = set()
     files: set[Path | None] = {None}
     while True:
-        # A clause of an imported machine or event that changes an included machine changes what the module reads.
+        # A define of a variable that the checks read makes them read its cases.
+        bound = [binding for binding in module.bindings if binding.target.rpartition(".")[2] in names]
+        names = names.union(*(formula_names([formula for formula, _ in binding.cases]) for binding in bound))
+        # A clause of an imported machine or event that changes an included machine or a field that the checks read changes what the module reads.
+        read = included | names
         added = [
             machine
             for machine in candidates
             if id(machine) not in kept
-            and (machine.name in names or names & machine.counters.keys() or changed_names(machine) & included)
+            and (machine.name in names or names & machine.counters.keys() or changed_names(machine) & read)
         ]
         reached = [
             request
             for request in requests
-            if id(request) not in kept and (request.name in names or changed_names(request) & included)
+            if id(request) not in kept and (request.name in names or changed_names(request) & read)
         ]
         if not added and not reached:
             break
@@ -654,6 +660,7 @@ def check(module: Module, require: str = DEFAULT_LEVEL) -> list[Finding]:
     for step in (
         check_definitions,
         check_entities,
+        check_bindings,
         check_invariants,
         check_views,
         check_actions,
@@ -718,6 +725,25 @@ def check_definitions(module: Module, index: Index) -> list[Finding]:
             findings.append(Finding("DUPLICATE", message, own, subject=(name,)))
         else:
             first[name] = line
+    return findings
+
+
+def check_bindings(module: Module, index: Index) -> list[Finding]:
+    """Reports two cases of a define that name different values and can hold together."""
+    findings = []
+    reported: set[tuple[int, str, str]] = set()
+    for binding in module.bindings:
+        if module.imported(binding.line):
+            continue
+        for (first, value), (second, other) in combinations(binding.cases, 2):
+            if value == other or (binding.line, value, other) in reported:
+                continue
+            both = And([first, second])
+            world = solve(index, free_enums(both, index), both)
+            if world is not None:
+                reported.add((binding.line, value, other))
+                message = f"define {binding.target} gives both {value} and {other} when {describe(world)}"
+                findings.append(Finding("CONTRADICTION", message, binding.line, subject=("define", binding.target, value, other)))
     return findings
 
 
@@ -1630,6 +1656,181 @@ def check_enums(module: Module, index: Index) -> list[Finding]:
     return findings
 
 
+@dataclass
+class Reduction:
+    """The classes of each independent imported part of a configuration whose values lead to the same values that the module reads."""
+
+    # The positions of each imported part with the class of each of its values, empty for a part with too many values.
+    parts: list[tuple[list[int], dict[tuple, int]]]
+    outside: list[int]
+    hidden: set[str]
+
+    def key(self, config: tuple) -> tuple:
+        classes = []
+        for positions, numbers in self.parts:
+            part = tuple(config[position] for position in positions)
+            classes.append(numbers.get(part, part))
+        return tuple(config[position] for position in self.outside), tuple(classes)
+
+
+def observed_names(module: Module) -> set[str]:
+    """Returns the names that the statements of a module read outside the clauses of its machines and events."""
+    formulas = [item.formula for item in (*module.invariants, *module.assertions)]
+    formulas += [premise.formula for premise in module.premises if not module.imported(premise.line)]
+    formulas += [condition for scenario in module.scenarios for condition in scenario.given]
+    names = {term for formula in formulas for term in terms(formula)}
+    names |= {scenario.machine for scenario in module.scenarios}
+    for scenario in module.joint_scenarios:
+        names |= {*scenario.start, *scenario.expect}
+    return names
+
+
+def refined(nodes: list[tuple], edges: dict[tuple, list[tuple]], labels: dict[tuple, tuple]) -> dict[tuple, int]:
+    """Splits the nodes until two nodes of one class have the same label and steps into the same classes."""
+    classes: dict[tuple, int] = {}
+    numbers: dict[tuple, int] = {}
+    for node in nodes:
+        classes[node] = numbers.setdefault(labels[node], len(numbers))
+    count = len(numbers)
+    while True:
+        numbers = {}
+        following = {}
+        for node in nodes:
+            signature = (classes[node], frozenset(classes[target] for target in edges[node]))
+            following[node] = numbers.setdefault(signature, len(numbers))
+        if len(numbers) == count:
+            return following
+        classes, count = following, len(numbers)
+
+
+def imported_reduction(
+    module: Module,
+    names: list[str],
+    rigid: list[str],
+    actions: list[Action],
+    starts: list[tuple],
+    mixed: list[set[str]],
+    successors: Callable[[tuple, list[Action]], Iterator[tuple[Action, tuple]]],
+    read: Callable[[Action], set[str]],
+) -> Reduction | None:
+    """Groups the imported parts of the configurations whose futures the module cannot tell apart, or returns None when it cannot.
+
+    The imported part holds the machines and values that imported events change without reading what the module changes.
+    The rest of the module only reads that part, so two imported parts that give it the same values and step into the same groups lead to the same findings.
+    """
+
+    def touched(action: Action) -> set[str]:
+        return read(action) | {name for name, _ in action.updates}
+
+    # An imported event that reads what the module changes, such as a field that a define of the module binds, joins the rest of the module.
+    outer = [action for action in actions if not module.imported(action.origin.line)]
+    inner = [action for action in actions if module.imported(action.origin.line)]
+    while True:
+        changed_outside = set().union(*({name for name, _ in action.updates} | {action.machine} for action in outer)) - {""}
+        joining = {action.machine or id(action) for action in inner if touched(action) & changed_outside}
+        if not joining:
+            break
+        outer += [action for action in inner if (action.machine or id(action)) in joining]
+        inner = [action for action in inner if (action.machine or id(action)) not in joining]
+    fair = {machine for _, machine, _, _ in module.fair}
+    if not inner or any(action.machine.split(".")[-1] in fair for action in inner):
+        return None
+    read_here = observed_names(module).union(*(read(action) for action in outer))
+    inside = set().union(*(touched(action) for action in inner))
+    # A fixed value that only the assumptions of the start read tells no configuration apart once the start is chosen.
+    inside |= {name for name in rigid if name not in read_here}
+    inside &= set(names)
+    # An invariant that reads a value an imported event chooses depends on that event and not only on the configuration.
+    if any(enums & set(action.free) for action in inner for enums in mixed):
+        return None
+    observed = inside & read_here
+    if observed == inside:
+        return None
+    # Imported machines that share no value step independently, so each group of them is enumerated and grouped on its own.
+    owners = {name: name for name in inside}
+
+    def owner(name: str) -> str:
+        while owners[name] != name:
+            name = owners[name]
+        return name
+
+    for action in inner:
+        shared = sorted(touched(action) & inside)
+        for name in shared[1:]:
+            owners[owner(name)] = owner(shared[0])
+    groups: dict[str, list[int]] = {}
+    for position, name in enumerate(names):
+        if name in inside:
+            groups.setdefault(owner(name), []).append(position)
+    parts = []
+    for positions in groups.values():
+        steps = [action for action in inner if touched(action) & {names[position] for position in positions}]
+        classes = part_classes(positions, starts, steps, {position for position, name in enumerate(names) if name in observed}, successors)
+        parts.append((positions, classes))
+    if all(len(set(classes.values())) == len(classes) for _, classes in parts):
+        return None
+    outside = [position for position, name in enumerate(names) if name not in inside]
+    return Reduction(parts, outside, inside - observed)
+
+
+def part_classes(
+    positions: list[int],
+    starts: list[tuple],
+    steps: list[Action],
+    shown: set[int],
+    successors: Callable[[tuple, list[Action]], Iterator[tuple[Action, tuple]]],
+) -> dict[tuple, int]:
+    """Enumerates the values at the positions that the steps reach from the starts and groups them, or returns no groups past the limit."""
+    template = starts[0]
+
+    def full(part: tuple) -> tuple:
+        config = list(template)
+        for position, value in zip(positions, part):
+            config[position] = value
+        return tuple(config)
+
+    first = list(dict.fromkeys(tuple(config[position] for position in positions) for config in starts))
+    edges: dict[tuple, list[tuple]] = {}
+    queue = deque(first)
+    found = set(first)
+    while queue:
+        part = queue.popleft()
+        targets = edges[part] = []
+        for _, successor in successors(full(part), steps):
+            target = tuple(successor[position] for position in positions)
+            targets.append(target)
+            if target not in found:
+                found.add(target)
+                queue.append(target)
+                if len(found) > SYSTEM_LIMIT:
+                    return {}
+    labels = {part: tuple(value for position, value in zip(positions, part) if position in shown) for part in edges}
+    return refined(list(edges), edges, labels)
+
+
+def fixed_worlds(rigid: list[str], domains: list[list[str]], filters: list[Formula], index: Index) -> Iterator[tuple[str, ...]]:
+    """Yields the combinations of fixed values that the formulas over them allow, testing each formula once its values are chosen."""
+    order = list(dict.fromkeys([*(name for formula in filters for name in sorted(free_enums(formula, index)) if name in rigid), *rigid]))
+    position = {name: number for number, name in enumerate(order)}
+    tests: dict[int, list[Formula]] = {}
+    for formula in filters:
+        tests.setdefault(max((position[name] for name in free_enums(formula, index) if name in position), default=0), []).append(formula)
+    values = dict(zip(rigid, domains))
+    chosen: dict[str, str] = {}
+
+    def descend(depth: int) -> Iterator[tuple[str, ...]]:
+        if depth == len(order):
+            yield tuple(chosen[name] for name in rigid)
+            return
+        for value in values[order[depth]]:
+            chosen[order[depth]] = value
+            if all(evaluate(formula, chosen, {}, index) for formula in tests.get(depth, [])):
+                yield from descend(depth + 1)
+        del chosen[order[depth]]
+
+    return descend(0)
+
+
 def check_system(module: Module, index: Index, force: bool = False) -> list[Finding]:
     machines = [machine for machine in module.machines if machine.initial in machine.states]
     counters = [(machine.name, counter) for machine in machines for counter in machine.counters]
@@ -1657,6 +1858,10 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
         if enums & interesting
     ]
     needed = machines and (counters or guarded or watched or mixed or pruning or rigid)
+    # The findings of imported machines belong to their files, so a module that only reads them has nothing to enumerate for.
+    own = [item for item in (*machines, *module.requests, *module.premises) if not module.imported(item.line)]
+    if not force and not (own or module.invariants or module.assertions):
+        return []
     if not (force and machines) and not needed and not module.assertions:
         return []
     counter_order = [counter for _, counter in counters]
@@ -1709,7 +1914,8 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
             updates.append((counter, Assign(str(amount)) if operator == "=" else Increase(amount, ceiling)))
         free, facts = block(variables, [])
         known = closure(index, variables) | interesting
-        after = [formula for _, formula, enums in pruning if enums <= known]
+        # An assumption holds at the start and after every step that changes what it reads, so a step that changes none of it keeps it.
+        after = [formula for _, formula, enums in pruning if enums <= known and enums & changed]
         label = f"{owner}: {transition.event}" if owner else transition.event
         actions.append(Action(label, owner, transition, transition.conditions, updates, free, facts, after))
         scopes[id(actions[-1])] = scope
@@ -1721,16 +1927,25 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
     system = System(names, rigid, interesting, seen, steps, behind, actions)
     describe_path = system.path
 
+    # Every start tests the same open values, so their combinations are enumerated once for each set of values.
+    known_scopes: dict[frozenset[str], list[dict[str, str]] | None] = {}
+
+    def open_scope(variables: set[str]) -> list[dict[str, str]] | None:
+        key = frozenset(variables)
+        if key not in known_scopes:
+            known_scopes[key] = worlds(index, variables) if variables else [{}]
+        return known_scopes[key]
+
     def start_problem(start: dict[str, str]) -> Finding | None:
         for invariant, _, enums in mixed:
-            scope = worlds(index, enums - interesting)
+            scope = open_scope(enums - interesting)
             if scope is not None and not any(agrees(world, start) for world in scope):
                 message = f"no enum values satisfy the invariants at the start ({describe(start)})"
                 return Finding(
                     "INVARIANT_VIOLATED", message, index.fact_line, subject=(invariant.name,), witness=Witness(start, [])
                 )
         for premise, formula, enums in pruning:
-            scope = worlds(index, enums - interesting) if enums - interesting else [{}]
+            scope = open_scope(enums - interesting)
             if scope is not None and not any(
                 agrees(world, start) and evaluate(formula, {**world, **start}, {}, index) for world in scope
             ):
@@ -1747,8 +1962,15 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
     size = 1
     for domain in domains:
         size *= len(domain)
+    fixed_values: Iterable[tuple[str, ...]] = product(*domains) if size <= SYSTEM_LIMIT else ()
+    if size > SYSTEM_LIMIT:
+        # The assumptions over fixed values alone can allow few of their combinations even when all of them are too many.
+        filters = [*settled, *(formula for _, formula, enums in pruning if enums <= set(rigid))]
+        allowed = list(islice(fixed_worlds(rigid, domains, filters, index), SYSTEM_LIMIT + 1))
+        if len(allowed) <= SYSTEM_LIMIT:
+            size, fixed_values = len(allowed), allowed
     problems = []
-    for fixed in product(*domains) if size <= SYSTEM_LIMIT else ():
+    for fixed in fixed_values:
         initial = (*(machine.initial for machine in machines), *("0" for _ in counter_order), *mutable.values(), *fixed)
         start = system.assignment(initial)
         if not all(evaluate(formula, start, {}, index) for formula in settled):
@@ -1943,6 +2165,28 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
         enabled[key] = (opening, after, overflowing)
         return enabled[key]
 
+    def successors(config: tuple, chosen: list[Action]) -> Iterator[tuple[Action, tuple]]:
+        assignment = system.assignment(config)
+        for action in chosen:
+            if action.machine and action.origin.source != assignment[action.machine]:
+                continue
+            opening, after, overflowing = enable(action, assignment)
+            if opening and not overflowing:
+                yield action, tuple(after.get(name, value) for name, value in zip(names, config))
+
+    def reads(action: Action) -> set[str]:
+        return {*reading[id(action)], *([action.machine] if action.machine else [])}
+
+    reduction = imported_reduction(module, names, rigid, actions, list(seen), [enums for _, _, enums in mixed], successors, reads) if seen else None
+    if reduction is not None:
+        system.hidden = reduction.hidden
+        firsts: dict[tuple, tuple] = {}
+        for config in list(seen):
+            if firsts.setdefault(reduction.key(config), config) != config:
+                del seen[config]
+        queue = deque(seen)
+    representatives: dict[tuple, tuple] = {} if reduction is None else {reduction.key(config): config for config in seen}
+
     while queue:
         config = queue.popleft()
         assignment = system.assignment(config)
@@ -1982,6 +2226,9 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
             if overflowing:
                 continue
             successor = tuple(after.get(name, value) for name, value in zip(names, config))
+            if reduction is not None:
+                # A configuration whose imported part acts like that of a configuration already found stands for it.
+                successor = representatives.setdefault(reduction.key(successor), successor)
             behind.setdefault(successor, []).append(config)
             system.ahead.setdefault(config, []).append((action.label, successor))
             read = set(action.free) | set(module.choices)
@@ -2099,7 +2346,7 @@ def outcomes(system: System, config: tuple, reference: Move) -> set[tuple]:
 
 
 def changed(system: System, before: tuple, after: tuple) -> dict[str, str]:
-    return {name: value for name, old, value in zip(system.names, before, after) if old != value}
+    return {name: value for name, old, value in zip(system.names, before, after) if old != value and name not in system.hidden}
 
 
 def race_finding(system: System, config: tuple, first: Move, second: Move) -> Finding | None:
@@ -2135,6 +2382,9 @@ def race_finding(system: System, config: tuple, first: Move, second: Move) -> Fi
 
 
 def check_races(module: Module, index: Index) -> list[Finding]:
+    # A race needs two events of the module, so a module whose machines and events are all imported has none.
+    if all(module.imported(item.line) for item in (*module.machines, *module.requests)):
+        return []
     system = enumerated(module, index)
     if system is None:
         return []

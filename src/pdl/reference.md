@@ -25,7 +25,7 @@ Every condition is a formula over enum variables, counters, constants, and machi
 | `some v in S: f` | for some value or instance | `∃` |
 | `count(v in S: f) < n` | number of values or instances for which `f` holds | |
 
-The ASCII spelling is the canonical one, and the Unicode symbols are aliases. A quantifier ranges over an enum, a scoped entity, a machine, a counter, or a constant. A number is written in ASCII digits. A quantifier extends as far to the right as it can, so a quantifier inside a larger formula takes parentheses.
+The ASCII spelling is the canonical one, and the Unicode symbols are aliases. A name in a comparison that is both a value of the other side and a machine or an enum variable, such as `this.hold_payment = Unpaid` next to a machine `Unpaid`, is read as the value, because the machine holds values of another type. A quantifier ranges over an enum, a scoped entity, a machine, a counter, or a constant. A number is written in ASCII digits. A quantifier extends as far to the right as it can, so a quantifier inside a larger formula takes parentheses.
 
 A count ranges over the sets that a quantifier ranges over. Its body reads what a quantifier body reads, including `this` and the parameters of an event. A comparison sets a count against a number, a constant, or a counter on either side with `=`, `!=`, `<`, `<=`, `>`, or `>=`. A comparison of two counts is a syntax error, and a definition named `count` is one too. When only the bounds of counts read a constant, the checker checks the constant up to one past the largest number that those counts reach, because every larger value gives each comparison the same truth. A finding then names that value for every larger value, so a limit of 1,000 over a scope of 2 is checked as 3. In the following module a worker claims at most `slots` analyses at once. `Rush` lets a debugger start an analysis past the limit, so the checker reports that `within_slots` fails:
 
@@ -62,7 +62,7 @@ const limit : 1..5 assuming limit_decided
 
 The declarations mean:
 
-- `import` merges the enums, entities, terms, declarations, unknowns, constants, scopes, machines, events without a machine, named conditions and paths, computed values, `permit` and `forbid` rules, and `assume` statements of another file, resolved relative to the importing file. A cycle, a missing file, or a file that is not readable UTF-8 text is a syntax error. Each file sees everything that it imports, whatever order the importing module lists its imports in.
+- `import` merges the enums, entities, terms, declarations, unknowns, constants, scopes, machines, events without a machine, named conditions and paths, computed values, `permit` and `forbid` rules, `define` statements, and `assume` statements of another file, resolved relative to the importing file. A cycle, a missing file, or a file that is not readable UTF-8 text is a syntax error. Each file sees everything that it imports, whatever order the importing module lists its imports in.
 - An entity that the importing module and an imported file, or two imported files, each declare is one entity with the fields of every slice. The slices take the same `key`, or one of them takes none, and a field that two slices list has the same type and the same `fixed` or `var init` mark. The importing module adds its own fields and machines to an entity of a shared file this way, and its slice decides whether the entity is passive. Slices that disagree stay apart and are reported as `DUPLICATE` with the difference, and so is an entity that one file declares twice.
 - `term` names a concept that the product definition uses without modeling it.
 - `<Name> : {…}` declares an enum, which is a closed set of at least one value and a variable that holds one of them.
@@ -74,8 +74,9 @@ The declarations mean:
 An imported machine keeps the states, events, clauses, counters, and display text that its file gives it, and the importing module reads it like its own machine:
 
 - An imported machine is read-only. An event block or a counter declaration for it in the importing module is a syntax error, and a clause that sets it is `UNDEFINED`, while a run may replay its events and a `fair` statement may name one.
-- The checks of a module include an imported machine when a formula, a run, or a `fair` statement of the module names the machine or one of its counters, or when the guard of another included imported machine or an included imported `assume` reads it. They include an imported machine or an imported event without a machine whose clause changes an included imported machine, because it changes what the module reads, and an imported event without a machine that a run names. They also include the imported constants that these read. The checks leave out every other imported machine, event, and constant, including a machine that only a computed value names as a source.
+- The checks of a module include an imported machine when a formula, a run, or a `fair` statement of the module names the machine or one of its counters, or when the guard of another included imported machine or an included imported `assume` reads it. They include an imported machine or an imported event without a machine whose clause changes an included imported machine or a `var` field that the module or an included imported machine reads, because it changes what the module reads, and an imported event without a machine that a run names. They also include the imported constants that these read. The checks leave out every other imported machine, event, and constant, including a machine that only a computed value names as a source.
 - An included imported machine constrains the reachable states, so an invariant, a property, an unreachable state, or a trap of the importing module is checked against what the imported machine does. The findings about the imported machine itself, such as an unhandled event, an unreachable state, or an overflow of its counter, belong to the module that declares it.
+- The checks count once the imported states that give the module the same values and step into states that it cannot tell apart either, so an imported machine that only a guard of another imported machine reads adds only the states that change what the module reads. A finding shows the values that the module does not read from one of the imported states that it stands for. An imported machine whose guard reads a define of the module keeps every state, and so does every imported machine of a module whose `fair` statement names an imported machine.
 - The `assume` statements of an imported file apply to the checks of the importing module once they include a machine of that file, and their own findings belong to that file. When the assumptions of several imported files cannot hold together, the importing module reports a `CONTRADICTION` at its first `import` and checks without the imported assumptions. The invariants and properties of the imported file stay with that file.
 - The `scope` of the importing module replaces an imported `scope` of the same entity.
 
@@ -347,6 +348,25 @@ The statements mean:
 - `law` compares two terms with `=`, `<`, `>`, `<=`, or `>=`. The checker verifies that both sides have the same time unit and that the laws can hold together.
 - The functions `next` and `before` shift a time value, and `month_of` converts a `Day` to a `Month`.
 - `assuming <unknowns>` at the end of an `assume`, `inv`, `prop`, `fair`, or `law` statement names the unknowns that it depends on, as it does for a clause, a rule, a constant, a computed value, and a screen.
+
+## Defined variables
+
+A field without a mark and an enum variable change between transitions, so the checker reads any value of them that the assumptions allow. An `assume` reads the value that the step starts with, so an assumption that ties such a value to a machine refuses every step that changes the machine. `define` instead ties the value to the state that every formula reads, before and after each step. `basic_trade.pdl` holds whether a filtering request is open as a field, and `filtering_request.pdl`, which imports it, ties the field to its requests:
+
+```
+define TradingParty.open_request {
+    (some r in FilteringRequest: r.party = this & r.Request = Requested) => OpenRequestExists
+    else NoOpenRequest
+}
+```
+
+The statement follows these rules:
+
+- `define <Entity>.<field> { … }` binds a field without a mark, and `define <Enum> { … }` binds an enum variable. A `fixed` or `var` field, a machine, and a counter are `UNDEFINED`, because the events set them.
+- A case is `<formula> => <Value>`, and `else <Value>` ends the block with the value that holds when no case does. A case reads what a guard reads, and `this` names the instance of the field. A case that starts with a quantifier takes parentheses.
+- Every value is a value of the field or the enum. Two cases that give different values and can hold together are a `CONTRADICTION`, and a define that reads its own variable, also through another define, is `UNDEFINED`.
+- The checker replaces every comparison of the variable with the cases, also in the guards of an imported machine, so the variable takes the value of its cases in every state.
+- `import` carries a define like an `assume`. The file that declares the variable keeps checking it as a value that changes between transitions, and the module that declares the define and every module that imports it check the defined value. Two files that define one variable are a `DUPLICATE` in a module that imports both and `INCONSISTENT` in one product definition.
 
 ## Named conditions and paths
 

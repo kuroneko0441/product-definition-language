@@ -1249,6 +1249,11 @@ def render(module: Module, findings: list[Finding], language: str = "ko", draft:
         + [f"- {item.name}({', '.join(item.parameters)}): `{item.path}`" for item in module.functions]
         + [f"- {item.name}: `{formula_text(item.formula)}`" for item in (*module.invariants, *premises)]
         + [
+            f"- {item.target}: `{'; '.join(f'{formula_text(formula)} ⇒ {value}' for formula, value in item.cases)}; else {item.otherwise}`"
+            for item in module.bindings
+            if not module.imported(item.line)
+        ]
+        + [
             f"- {item.name}: `{'' if item.mode == 'start' else item.mode + ' '}{formula_text(item.formula)}`"
             for item in module.assertions
         ]
