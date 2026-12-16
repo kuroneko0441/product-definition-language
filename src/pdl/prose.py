@@ -286,6 +286,24 @@ def compared(condition: Formula) -> tuple[Atom | InSet, bool] | None:
     return None
 
 
+def required_value(inner: Atom | InSet, negated: bool, names: Names) -> str:
+    """Words the value that a comparison requires of its name, without the name."""
+    if isinstance(inner, InSet):
+        if not names.korean:
+            return f"{'∉' if negated else '∈'} {{{', '.join(operand(names, inner.left, v) for v in inner.values)}}}"
+        options = " 또는 ".join(operand(names, inner.left, value) for value in inner.values)
+        return options + (" 아님" if negated else "")
+    value = operand(names, inner.left, inner.right)
+    if not names.korean:
+        return f"{SYMBOLS.get(inner.operator, inner.operator)} {value}"
+    quoted = value.startswith("'")
+    if inner.operator == "=":
+        return value if quoted else f"{attach(value, '과', '와')} 같음"
+    if inner.operator == "!=":
+        return f"{value} 아님" if quoted else f"{attach(value, '과', '와')} 같지 않음"
+    return f"{value}{KOREAN_SHORT_ORDERINGS[inner.operator]}"
+
+
 def short_condition(condition: Formula, names: Names) -> str | None:
     """Words a comparison as the name and the value that it requires, or returns None for any other formula."""
     shown = compared(condition)
@@ -294,17 +312,7 @@ def short_condition(condition: Formula, names: Names) -> str | None:
     inner, negated = shown
     if not names.korean:
         return labeled_formula(Not(inner) if negated else inner, names)
-    subject = names.show(inner.left)
-    if isinstance(inner, InSet):
-        options = " 또는 ".join(operand(names, inner.left, value) for value in inner.values)
-        return f"{subject} {options}" + (" 아님" if negated else "")
-    value = operand(names, inner.left, inner.right)
-    quoted = value.startswith("'")
-    if inner.operator == "=":
-        return f"{subject} {value}" if quoted else f"{subject} {attach(value, '과', '와')} 같음"
-    if inner.operator == "!=":
-        return f"{subject} {value} 아님" if quoted else f"{subject} {attach(value, '과', '와')} 같지 않음"
-    return f"{subject} {value}{KOREAN_SHORT_ORDERINGS[inner.operator]}"
+    return f"{names.show(inner.left)} {required_value(inner, negated, names)}"
 
 
 def korean_phrase(condition: Formula, names: Names, last: bool) -> str:

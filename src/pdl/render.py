@@ -51,6 +51,7 @@ from .prose import (
     has_final_consonant,
     korean_condition,
     labeled_formula,
+    required_value,
     sentence,
     short_condition,
 )
@@ -140,6 +141,10 @@ LABELS = {
         "action": "동작",
         "resource": "대상",
         "condition": "조건",
+        "decision_table": "판정표",
+        "next_state": "다음 상태",
+        "holds": "성립",
+        "fails": "불성립",
         "requires": "필요 항목",
         "why": "근거",
         "permit": "허용",
@@ -232,6 +237,10 @@ LABELS = {
         "action": "Action",
         "resource": "Resource",
         "condition": "Condition",
+        "decision_table": "Decision table",
+        "next_state": "Next state",
+        "holds": "yes",
+        "fails": "no",
         "requires": "Requires",
         "why": "Rationale",
         "permit": "Permit",
@@ -620,6 +629,47 @@ def distinguishing(conditions: list[Formula], others: list[list[Formula]], value
     return [condition for position, condition in enumerate(conditions) if position in chosen]
 
 
+# The number of clauses of one event from one state from which the diagram names only the event and a decision table lists the clauses.
+MINIMUM_TABLED_CLAUSES = 3
+
+
+def decision_tables(machine: Machine) -> list[tuple[str, list[str], list[Transition]]]:
+    """Returns the event, the source states, and the clauses of each decision table of a machine, sharing one table among sources whose clauses of the event differ only in the source."""
+    groups: dict[tuple[str, str], list[Transition]] = {}
+    for transition in machine.transitions:
+        groups.setdefault((transition.source, transition.event), []).append(transition)
+    tables: list[tuple[str, list[str], list[Transition]]] = []
+    for (source, event), clauses in groups.items():
+        if len(clauses) < MINIMUM_TABLED_CLAUSES:
+            continue
+        rows = [(flattened(clause.conditions), clause.target) for clause in clauses]
+        shared = next(
+            (sources for known, sources, first in tables
+             if known == event and [(flattened(clause.conditions), clause.target) for clause in first] == rows),
+            None,
+        )
+        if shared is None:
+            tables.append((event, [source], clauses))
+        else:
+            shared.append(source)
+    return tables
+
+
+def decision_columns(rows: list[list[Formula]]) -> tuple[list[list[Formula]], list[str], list[Formula]]:
+    """Returns the conditions of each row without those that every row has, the names that their comparisons read, and their other formulas without negation, each in order of first use."""
+    kept = [[condition for condition in row if not all(condition in other for other in rows)] for row in rows]
+    names: list[str] = []
+    formulas: list[Formula] = []
+    for condition in (condition for row in kept for condition in row):
+        shown = compared(condition)
+        if shown is not None:
+            names += [] if shown[0].left in names else [shown[0].left]
+            continue
+        base = condition.operand if isinstance(condition, Not) else condition
+        formulas += [] if base in formulas else [base]
+    return kept, names, formulas
+
+
 def render_machines(
     module: Module, labels: dict[str, str], names: Names, language: str
 ) -> list[str]:
@@ -729,32 +779,74 @@ def render_machines(
         ]
         if not others:
             return ""
-        event_names = names.choosing(machine.parameters.get(transition.event, []), labels["chosen"]).within({"this": machine.entity})
+        event_names = names_of(machine, transition.event)
         parts = []
         for condition in distinguishing(flattened(transition.conditions), others, enum_values):
             short = short_condition(condition, event_names)
             if short is None:
                 negated = isinstance(condition, Not)
-                base = condition.operand if isinstance(condition, Not) else condition
-                known = [formula for formula, _ in formulas]
-                if base not in known:
-                    formulas.append((base, event_names))
-                    known.append(base)
-                number = f"{labels['condition']} {known.index(base) + 1}"
+                number = formula_number(condition.operand if isinstance(condition, Not) else condition, event_names, formulas)
                 short = (f"{number} 아님" if language == "ko" else f"not {number}") if negated else number
             parts.append(short)
         return f" [{', '.join(parts)}]" if parts else ""
 
-    def arrow_lines(machine: Machine, formulas: list[tuple[Formula, Names]]) -> list[str]:
-        """Returns one arrow per pair of states, labeled with a line per clause that names its event and what tells it apart from the clauses of that event that lead elsewhere."""
+    def names_of(machine: Machine, event: str) -> Names:
+        return names.choosing(machine.parameters.get(event, []), labels["chosen"]).within({"this": machine.entity})
+
+    def formula_number(base: Formula, event_names: Names, formulas: list[tuple[Formula, Names]]) -> str:
+        """Returns the numbered name of a formula that the list under the diagram defines, adding the formula to that list when it is new."""
+        known = [formula for formula, _ in formulas]
+        if base not in known:
+            formulas.append((base, event_names))
+            known.append(base)
+        return f"{labels['condition']} {known.index(base) + 1}"
+
+    def table_lines(machine: Machine, tables: list[tuple[str, list[str], list[Transition]]], formulas: list[tuple[Formula, Names]]) -> list[str]:
+        """Returns each decision table with a column per name or formula that its clauses compare and a row per clause."""
+        lines: list[str] = []
+        for number, (event, sources, clauses) in enumerate(tables, 1):
+            event_names = names_of(machine, event)
+            rows, compared_names, row_formulas = decision_columns([flattened(clause.conditions) for clause in clauses])
+            numbers = [formula_number(formula, event_names, formulas) for formula in row_formulas]
+            cells = []
+            for clause, conditions in zip(clauses, rows):
+                shown = [compared(condition) for condition in conditions]
+                row = [
+                    ", ".join(required_value(*one, event_names) for one in shown if one is not None and one[0].left == name)
+                    for name in compared_names
+                ]
+                for formula in row_formulas:
+                    found = [condition == formula for condition in conditions if condition in (formula, Not(formula))]
+                    row.append(", ".join(labels["holds"] if holds else labels["fails"] for holds in found))
+                cells.append(row + [state_text(machine, clause.target)])
+            title = f"{labels['decision_table']} {number}: "
+            if language == "ko":
+                title += f"{', '.join(quoted_state(machine, source) for source in sources)}에서 '{event_text(machine, event)}'"
+            else:
+                title += f"{event} in {', '.join(sources)}"
+            headers = [event_names.show(name) for name in compared_names] + numbers + [labels["next_state"]]
+            lines += [title, "", *table(headers, cells)]
+        return lines
+
+    def quoted_state(machine: Machine, state: str) -> str:
+        return f"'{state_text(machine, state)}'"
+
+    def arrow_lines(machine: Machine, formulas: list[tuple[Formula, Names]], tables: list[tuple[str, list[str], list[Transition]]]) -> list[str]:
+        """Returns one arrow per pair of states, labeled with a line per clause that names its event and what tells it apart from the clauses of that event that lead elsewhere, or the decision table that lists the clause."""
         arrows: dict[tuple[str, str], list[str]] = {}
+        tabled = {(source, event): number for number, (event, sources, _) in enumerate(tables, 1) for source in sources}
 
         def add(source: str, target: str, text: str) -> None:
             entries = arrows.setdefault((source, target), [])
             entries += [text] if text not in entries else []
 
         for transition in machine.transitions:
-            add(transition.source, transition.target, event_text(machine, transition.event) + apart_text(machine, transition, formulas))
+            number = tabled.get((transition.source, transition.event))
+            if number is None:
+                text = event_text(machine, transition.event) + apart_text(machine, transition, formulas)
+            else:
+                text = f"{event_text(machine, transition.event)} ({labels['decision_table']} {number})"
+            add(transition.source, transition.target, text)
         for name, transition, guards, path, value in entering_changes(machine):
             for state in allowed_states(guards, path, machine.states):
                 if state != value:
@@ -774,9 +866,11 @@ def render_machines(
                 lines.append(f'    state "{state_text(machine, state)}" as {diagram_id(state)}')
         lines.append(f"    [*] --> {diagram_id(machine.initial)}")
         formulas: list[tuple[Formula, Names]] = []
-        lines += arrow_lines(machine, formulas)
+        tables = decision_tables(machine)
+        lines += arrow_lines(machine, formulas, tables)
         lines += [f"    {diagram_id(terminal)} --> [*]" for terminal in machine.terminals]
         lines += ["```", ""]
+        lines += table_lines(machine, tables, formulas)
         if machine.state_stored:
             shown_states = [
                 state_text(machine, s) + (f" [{labels['stored']}: {machine.state_stored[s]}]" if s in machine.state_stored else "")

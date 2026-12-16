@@ -34,7 +34,7 @@ from pdl.prose import Names, has_final_consonant
 from pdl.diff import compare_trees
 from pdl.scenarios import generate
 from pdl.project import beside, compare, load
-from pdl.render import contradicts, distinguishing, render, render_design
+from pdl.render import contradicts, decision_tables, distinguishing, render, render_design
 from pdl import syntax
 from pdl.format import to_text
 from pdl.model import And, Atom, Change, Design, ForAll, InSet, Module, Not, Or
@@ -3212,17 +3212,16 @@ class RenderTest(unittest.TestCase):
             "module m\nactor Guest\nInput : {Right, Wrong}\n"
             "Code : {Sent, Voided, Done} init Sent final {Done}\nCode.Tries : 0..5\n"
             "Code.Enter @Guest {\n"
-            "    Code = Sent & Input = Right => Code' = Done\n"
             "    Code = Sent & Input = Wrong & Tries < 4 => Tries' = Tries + 1\n"
             "    Code = Sent & Input = Wrong & Tries >= 4 => Code' = Voided\n"
+            "    Code = Voided & Input = Right => Code' = Done\n"
             "    else reject\n}\n"
             "text {\n    Input \"입력한 인증번호\"\n    Input.Right \"일치\"\n    Input.Wrong \"불일치\"\n"
             "    Code.Tries \"오입력 횟수\"\n    Code.Enter \"인증번호 입력\"\n}\n"
         )
         code = self.diagrams(text)[0]
-        self.assertIn("    Sent --> Done: 인증번호 입력 [입력한 인증번호 '일치']\n", code)
-        self.assertIn("    Sent --> Sent: 인증번호 입력 [입력한 인증번호 '불일치', 오입력 횟수 4보다 작음]\n", code)
-        self.assertIn("    Sent --> Voided: 인증번호 입력 [입력한 인증번호 '불일치', 오입력 횟수 4 이상]\n", code)
+        self.assertIn("    Sent --> Sent: 인증번호 입력 [오입력 횟수 4보다 작음]\n", code)
+        self.assertIn("    Sent --> Voided: 인증번호 입력 [오입력 횟수 4 이상]\n", code)
 
     def test_a_formula_that_tells_clauses_apart_is_numbered_and_listed_under_the_diagram(self):
         text = self.SENT_CODE.replace("Input = Right => Code' = Done", "(Input = Right | Wait = Ready) => Code' = Done").replace(
@@ -3236,6 +3235,59 @@ class RenderTest(unittest.TestCase):
         english = render(module, check(module), "en")
         self.assertIn("    Sent --> Voided: Enter [not Condition 1]<br/>Expire\n", english)
         self.assertIn("- Condition 1: `Input = 'Right' ∨ Wait = 'Ready'`\n", english)
+
+    GATE = (
+        "module m\nactor Guest\nGate : {Up, Down}\nMode : {On, Off}\nInput : {Right, Wrong}\nRetry : {Yes, No}\n"
+        "Door : {Open, Shut} init Open cyclic\n"
+        "Door.Check @Guest {\n"
+        "    Gate = Up & Mode = Off => Door' = Shut\n"
+        "    Gate = Up & Mode = On & Input = Right => Door' = Open\n"
+        "    Gate = Up & Mode = On & Input = Wrong & (Retry = Yes | Mode = Off) => Door' = Open\n"
+        "    Gate = Up & Mode = On & Input = Wrong & !(Retry = Yes | Mode = Off) => Door' = Shut\n"
+        "    else ignore\n}\n"
+        "text {\n"
+        "    Mode \"모드\"\n    Mode.On \"켜짐\"\n    Mode.Off \"꺼짐\"\n    Input \"입력\"\n    Input.Right \"맞음\"\n    Input.Wrong \"틀림\"\n"
+        "    Retry \"재시도\"\n    Retry.Yes \"예\"\n    Door.Open \"열림\"\n    Door.Shut \"닫힘\"\n    Door.Check \"확인\"\n"
+        "}\n"
+    )
+
+    def test_an_event_with_three_clauses_from_a_state_names_a_decision_table_under_the_diagram(self):
+        module = parse_module(self.GATE)
+        document = render(module, check(module))
+        self.assertIn("    Open --> Shut: 확인 (판정표 1)\n    Shut --> Shut: 확인 (판정표 1)\n", document)
+        self.assertIn("    Shut --> Open: 확인 (판정표 1)\n", document)
+        self.assertIn(
+            "```\n\n판정표 1: '열림', '닫힘'에서 '확인'\n\n"
+            "| 모드 | 입력 | 조건 1 | 다음 상태 |\n|---|---|---|---|\n"
+            "| '꺼짐' | - | - | 닫힘 |\n| '켜짐' | '맞음' | - | 열림 |\n"
+            "| '켜짐' | '틀림' | 성립 | 열림 |\n| '켜짐' | '틀림' | 불성립 | 닫힘 |\n\n- 처음: 열림\n",
+            document,
+        )
+        self.assertIn("- 조건 1: `재시도 = '예' ∨ 모드 = '꺼짐'`\n", document)
+        english = render(module, check(module), "en")
+        self.assertIn("    Open --> Shut: Check (Decision table 1)\n", english)
+        self.assertIn(
+            "Decision table 1: Check in Open, Shut\n\n| Mode | Input | Condition 1 | Next state |\n|---|---|---|---|\n"
+            "| = 'Off' | - | - | Shut |\n",
+            english,
+        )
+        self.assertIn("| = 'On' | = 'Wrong' | no | Shut |\n", english)
+
+    def test_an_event_with_two_clauses_from_a_state_keeps_its_conditions_on_the_arrows(self):
+        text = self.GATE.replace("    Gate = Up & Mode = Off => Door' = Shut\n", "").replace(
+            "Input = Wrong & (Retry = Yes | Mode = Off) => Door' = Open\n", "Input = Wrong & Retry = Yes & Mode = Off => Door' = Open\n"
+        ).replace("    Gate = Up & Mode = On & Input = Wrong & !(Retry = Yes | Mode = Off) => Door' = Shut\n", "")
+        module = parse_module(text)
+        document = render(module, check(module))
+        self.assertNotIn("판정표", document)
+        self.assertIn("    Open --> Open: 확인\n", document)
+
+    def test_sources_whose_clauses_differ_get_a_decision_table_each(self):
+        text = self.GATE.replace("Gate = Up & Mode = Off =>", "Door = Open & Gate = Up & Mode = Off =>").replace(
+            "    else ignore\n", "    Door = Shut & Gate = Up & Mode = Off => Door' = Open\n    else ignore\n"
+        )
+        tables = decision_tables(parse_module(text).machines[0])
+        self.assertEqual([(event, sources) for event, sources, _ in tables], [("Check", ["Open"]), ("Check", ["Shut"])])
 
     def test_a_comparison_with_a_bare_value_reads_as_equal_to_it(self):
         locked = self.diagrams((CASES / "login" / "login.pdl").read_text(encoding="utf-8"))[0]
