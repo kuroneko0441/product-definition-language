@@ -11,8 +11,8 @@ stateDiagram-v2
     state "라벨 없음" as Unlabeled
     state "라벨 있음" as Labeled
     [*] --> Unlabeled
-    Unlabeled --> Labeled: 지정<br/>(라벨 작업자)
-    Labeled --> Unlabeled: 삭제 [예시가 '예시'일 때]<br/>삭제 [예시가 '예시 아님'일 때]<br/>(라벨 작업자)
+    Unlabeled --> Labeled: 지정
+    Labeled --> Unlabeled: 삭제
 ```
 
 - 처음: 라벨 없음
@@ -37,8 +37,8 @@ stateDiagram-v2
     state "예시 아님" as Absent
     state "예시" as Chosen
     [*] --> Absent
-    Absent --> Chosen: 선정 [라벨이 '라벨 있음'일 때]<br/>(검수자)
-    Chosen --> Absent: 해제<br/>(검수자)<br/>라벨의 '삭제'
+    Absent --> Chosen: 선정
+    Chosen --> Absent: 해제<br/>라벨의 '삭제'
 ```
 
 - 처음: 예시 아님
@@ -63,8 +63,8 @@ stateDiagram-v2
     state "작성 중" as Draft
     state "게시됨" as Published
     [*] --> Draft
-    Draft --> Published: 게시 [`∃ p ∈ 사진 : p의 예시 = '예시'` 조건이 성립할 때]<br/>(검수자)
-    Published --> Draft: 내림<br/>(검수자)<br/>라벨의 '삭제'<br/>예시의 '해제'
+    Draft --> Published: 게시
+    Published --> Draft: 내림<br/>라벨의 '삭제'<br/>예시의 '해제'
 ```
 
 - 처음: 작성 중

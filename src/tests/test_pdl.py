@@ -34,10 +34,10 @@ from pdl.prose import Names, has_final_consonant
 from pdl.diff import compare_trees
 from pdl.scenarios import generate
 from pdl.project import beside, compare, load
-from pdl.render import render, render_design
+from pdl.render import contradicts, distinguishing, render, render_design
 from pdl import syntax
 from pdl.format import to_text
-from pdl.model import And, Atom, Change, Design, ForAll, Module, Not
+from pdl.model import And, Atom, Change, Design, ForAll, InSet, Module, Not, Or
 from pdl.solver import Encoder
 from pdl.syntax import PdlSyntaxError, parse_module
 
@@ -2770,12 +2770,8 @@ class TimeActorTest(unittest.TestCase):
     def test_the_document_names_the_passing_of_time(self):
         module = parse_module(RECOGNITION.replace("@time {", "@time, Staff {"))
         korean = render(module, check(module))
-        self.assertIn("    Requested --> Failed: Expire<br/>(시간\N{NO-BREAK SPACE}경과, Staff)", korean)
         self.assertIn("(주체: 시간 경과, Staff) (제한 시간: 요청 후 10분)", korean)
         english = render(module, check(module), "en")
-        self.assertIn(
-            "    Requested --> Failed: Expire<br/>(the\N{NO-BREAK SPACE}passing\N{NO-BREAK SPACE}of\N{NO-BREAK SPACE}time, Staff)", english
-        )
         self.assertIn("(actor: the passing of time, Staff) (time limit: 요청 후 10분)", english)
 
     def test_time_prints_back_unchanged(self):
@@ -3154,7 +3150,7 @@ class RenderTest(unittest.TestCase):
         module = parse_module(COVERED_MACHINE)
         document = render(module, check(module))
         self.assertIn("stateDiagram-v2", document)
-        self.assertIn("A --> B: Go<br/>(Ext)", document)
+        self.assertIn("A --> B: Go\n", document)
         self.assertIn("B --> [*]", document)
 
     def test_a_state_named_like_a_mermaid_keyword_gets_another_id_in_the_diagram(self):
@@ -3168,7 +3164,7 @@ class RenderTest(unittest.TestCase):
         self.assertIn('    state "처음 배치" as Default_\n', diagram)
         self.assertIn('    state "Note" as Note_\n', diagram)
         self.assertIn("    [*] --> Default_\n", diagram)
-        self.assertIn("    Default_ --> Note_: Go<br/>(Ext)\n", diagram)
+        self.assertIn("    Default_ --> Note_: Go\n", diagram)
         self.assertIn("    Done --> [*]\n", diagram)
 
     SENT_CODE = (
@@ -3198,21 +3194,75 @@ class RenderTest(unittest.TestCase):
     def test_the_clauses_between_two_states_share_one_arrow_with_a_line_each(self):
         code = self.diagrams(self.SENT_CODE)[0]
         self.assertEqual(code.count("    Sent --> Voided:"), 1)
-        self.assertIn(
-            "    Sent --> Voided: 입력 [입력값이 '틀림'일 때]<br/>"
-            "(로그인\N{NO-BREAK SPACE}전\N{NO-BREAK SPACE}사용자)<br/>만료<br/>(시간\N{NO-BREAK SPACE}경과)\n",
-            code,
-        )
-        self.assertEqual(code.count("    Sent --> Sent:"), 1)
-        self.assertIn(
-            "    Sent --> Sent: 발송 [재발송 대기가 '재발송 가능'일 때]<br/>(로그인\N{NO-BREAK SPACE}전\N{NO-BREAK SPACE}사용자)\n", code
-        )
+        self.assertIn("    Sent --> Voided: 입력 [입력값 '틀림']<br/>만료\n", code)
+        self.assertIn("    Sent --> Done: 입력 [입력값 '맞음']\n", code)
 
-    def test_the_clauses_of_one_actor_on_an_arrow_share_the_actor_line(self):
-        code = self.diagrams(self.SENT_CODE.replace("Code.Expire @time", "Code.Expire @Guest"))[0]
-        self.assertIn(
-            "    Sent --> Voided: 입력 [입력값이 '틀림'일 때]<br/>만료<br/>(로그인\N{NO-BREAK SPACE}전\N{NO-BREAK SPACE}사용자)\n", code
+    def test_an_event_that_leaves_a_state_for_one_state_shows_no_conditions(self):
+        code = self.diagrams(self.SENT_CODE)[0]
+        self.assertIn("    Sent --> Sent: 발송\n", code)
+        self.assertIn("    Idle --> Sent: 발송\n", code)
+
+    def test_clauses_of_one_event_that_reach_one_state_share_a_line_without_conditions(self):
+        text = self.SENT_CODE.replace("Code = Sent & Input = Wrong => Code' = Voided", "Code = Sent & Input = Wrong => Code' = Done")
+        code = self.diagrams(text)[0]
+        self.assertIn("    Sent --> Done: 입력\n", code)
+
+    def test_the_label_names_only_the_conditions_that_rule_out_the_clauses_leading_elsewhere(self):
+        text = (
+            "module m\nactor Guest\nInput : {Right, Wrong}\n"
+            "Code : {Sent, Voided, Done} init Sent final {Done}\nCode.Tries : 0..5\n"
+            "Code.Enter @Guest {\n"
+            "    Code = Sent & Input = Right => Code' = Done\n"
+            "    Code = Sent & Input = Wrong & Tries < 4 => Tries' = Tries + 1\n"
+            "    Code = Sent & Input = Wrong & Tries >= 4 => Code' = Voided\n"
+            "    else reject\n}\n"
+            "text {\n    Input \"입력한 인증번호\"\n    Input.Right \"일치\"\n    Input.Wrong \"불일치\"\n"
+            "    Code.Tries \"오입력 횟수\"\n    Code.Enter \"인증번호 입력\"\n}\n"
         )
+        code = self.diagrams(text)[0]
+        self.assertIn("    Sent --> Done: 인증번호 입력 [입력한 인증번호 '일치']\n", code)
+        self.assertIn("    Sent --> Sent: 인증번호 입력 [입력한 인증번호 '불일치', 오입력 횟수 4보다 작음]\n", code)
+        self.assertIn("    Sent --> Voided: 인증번호 입력 [입력한 인증번호 '불일치', 오입력 횟수 4 이상]\n", code)
+
+    def test_a_formula_that_tells_clauses_apart_is_numbered_and_listed_under_the_diagram(self):
+        text = self.SENT_CODE.replace("Input = Right => Code' = Done", "(Input = Right | Wait = Ready) => Code' = Done").replace(
+            "Input = Wrong => Code' = Voided", "!(Input = Right | Wait = Ready) => Code' = Voided"
+        )
+        module = parse_module(text)
+        document = render(module, check(module))
+        self.assertIn("    Sent --> Done: 입력 [조건 1]\n", document)
+        self.assertIn("    Sent --> Voided: 입력 [조건 1 아님]<br/>만료\n", document)
+        self.assertIn("- 조건 1: `입력값 = '맞음' ∨ 재발송 대기 = '재발송 가능'`\n", document)
+        english = render(module, check(module), "en")
+        self.assertIn("    Sent --> Voided: Enter [not Condition 1]<br/>Expire\n", english)
+        self.assertIn("- Condition 1: `Input = 'Right' ∨ Wait = 'Ready'`\n", english)
+
+    def test_a_comparison_with_a_bare_value_reads_as_equal_to_it(self):
+        locked = self.diagrams((CASES / "login" / "login.pdl").read_text(encoding="utf-8"))[0]
+        self.assertIn("    Active --> Locked: 로그인 실패 [연속 실패 횟수 잠금까지의 실패 횟수와 같음]\n", locked)
+
+    def test_conditions_contradict_when_their_values_or_bounds_cannot_meet(self):
+        values = {"A", "B", "C"}
+        self.assertTrue(contradicts(Atom("x", "=", "A"), Atom("x", "=", "B"), values))
+        self.assertFalse(contradicts(Atom("x", "=", "A"), Atom("y", "=", "B"), values))
+        self.assertTrue(contradicts(InSet("x", ["A", "B"]), Atom("x", "=", "C"), values))
+        self.assertTrue(contradicts(Atom("x", "=", "A"), Not(InSet("x", ["A", "B"])), values))
+        self.assertTrue(contradicts(Not(InSet("x", ["A", "B"])), Atom("x", "=", "B"), values))
+        self.assertFalse(contradicts(Atom("x", "!=", "A"), Atom("x", "!=", "B"), values))
+        self.assertTrue(contradicts(Atom("n", "<", "4"), Atom("n", ">=", "4"), values))
+        self.assertTrue(contradicts(Atom("n", "<", "2"), Not(Atom("n", "<", "3")), values))
+        self.assertFalse(contradicts(Atom("n", "<", "4"), Atom("n", ">=", "2"), values))
+        self.assertTrue(contradicts(Atom("n", "<", "limit"), Atom("n", "=", "limit"), values))
+        self.assertFalse(contradicts(Atom("n", "<", "limit"), Atom("n", "=", "other"), values))
+        self.assertFalse(contradicts(InSet("x", ["A"]), Atom("x", "<", "4"), values))
+        either = Or([Atom("x", "=", "A"), Atom("y", "=", "B")])
+        self.assertTrue(contradicts(Not(either), either, values))
+        self.assertFalse(contradicts(either, Atom("x", "=", "A"), values))
+
+    def test_a_clause_that_no_condition_contradicts_is_told_apart_by_every_condition_that_it_lacks(self):
+        mine = [Atom("p", "=", "A"), Atom("n", ">=", "limit")]
+        self.assertEqual(distinguishing(mine, [[Atom("p", "=", "A"), Atom("n", "<", "2")]], set()), [mine[1]])
+        self.assertEqual(distinguishing(mine, [[Atom("p", "=", "B")], [Atom("p", "=", "A")]], {"A", "B"}), mine)
 
     def test_a_state_that_an_event_of_another_machine_sets_gets_an_arrow_from_the_states_its_guard_allows(self):
         wait = self.diagrams(self.SENT_CODE)[1]

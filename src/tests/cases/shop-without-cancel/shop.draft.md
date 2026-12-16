@@ -16,7 +16,7 @@ stateDiagram-v2
     state "작성 중" as Draft
     state "결제됨" as Paid
     [*] --> Draft
-    Draft --> Paid: 결제 [구매자의 회원 상태가 '정상'일 때]<br/>(결제 대행사)
+    Draft --> Paid: 결제
     Paid --> [*]
 ```
 

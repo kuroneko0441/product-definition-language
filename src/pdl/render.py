@@ -36,6 +36,7 @@ from .model import (
     Request,
     Term,
     Transition,
+    is_number,
 )
 from .narrate import narrate
 from .project import Definition, union
@@ -43,12 +44,15 @@ from .syntax import conjuncts
 from .prose import (
     Names,
     attach,
+    compared,
     english_condition,
     flattened,
     formula_text,
     has_final_consonant,
     korean_condition,
+    labeled_formula,
     sentence,
+    short_condition,
 )
 
 LEVEL_NAMES = {
@@ -268,8 +272,6 @@ LABELS = {
 
 MINIMUM_DUPLICATE_LENGTH = 12
 # Words that the lexer of a Mermaid state diagram reads as keywords in any case, so that a state id cannot be one of them.
-NO_BREAK_SPACE = "\N{NO-BREAK SPACE}"
-
 MERMAID_KEYWORDS = {
     "accdescr",
     "acctitle",
@@ -556,6 +558,68 @@ def instance_guards(conditions: list[Formula], change: Change) -> list[Formula]:
     return guards
 
 
+# The signs of left minus right that each comparison allows.
+POSITIONS = {"<": {-1}, "<=": {-1, 0}, "=": {0}, "!=": {-1, 1}, ">": {1}, ">=": {0, 1}}
+
+
+def value_set(comparison: tuple[Atom | InSet, bool], values: set[str]) -> tuple[bool, set[str]] | None:
+    """Returns whether a comparison requires one of a set of values or excludes all of them, with that set, or None when it compares with no value of an enum."""
+    inner, negated = comparison
+    if isinstance(inner, InSet):
+        return not negated, set(inner.values)
+    if inner.operator in ("=", "!=") and inner.right in values:
+        return inner.operator == "=", {inner.right}
+    return None
+
+
+def orderings_contradict(first: Atom, second: Atom) -> bool:
+    if first.right == second.right:
+        return not POSITIONS[first.operator] & POSITIONS[second.operator]
+    if not (is_number(first.right) and is_number(second.right)):
+        return False
+    bounds = [float(first.right), float(second.right)]
+    points = {bound + offset for bound in bounds for offset in (-1, -0.5, 0, 0.5, 1)}
+
+    def holds(atom: Atom, point: float, bound: float) -> bool:
+        return (point > bound) - (point < bound) in POSITIONS[atom.operator]
+
+    return not any(holds(first, point, bounds[0]) and holds(second, point, bounds[1]) for point in points)
+
+
+def contradicts(first: Formula, second: Formula, values: set[str]) -> bool:
+    """Tells whether two conditions cannot hold together, as far as one negates the other or both compare one name with values."""
+    if first == Not(second) or second == Not(first):
+        return True
+    one, other = compared(first), compared(second)
+    if one is None or other is None or one[0].left != other[0].left:
+        return False
+    first_set, second_set = value_set(one, values), value_set(other, values)
+    if first_set and second_set:
+        (required, first_values), (also_required, second_values) = first_set, second_set
+        if required and also_required:
+            return not first_values & second_values
+        return first_values <= second_values if required else also_required and second_values <= first_values
+    if isinstance(one[0], Atom) and isinstance(other[0], Atom):
+        return orderings_contradict(one[0], other[0])
+    return False
+
+
+def distinguishing(conditions: list[Formula], others: list[list[Formula]], values: set[str]) -> list[Formula]:
+    """Returns conditions of a clause that contradict the other clauses, each time picking the one that rules out the most clauses left, and adds every condition that a clause lacks when no condition contradicts it."""
+    chosen: set[int] = set()
+    remaining = list(others)
+    while remaining:
+        excluded = [[other for other in remaining if any(contradicts(c, o, values) for o in other)] for c in conditions]
+        best = max(range(len(conditions)), key=lambda position: len(excluded[position]), default=None)
+        if best is None or not excluded[best]:
+            break
+        chosen.add(best)
+        remaining = [other for other in remaining if other not in excluded[best]]
+    for other in remaining:
+        chosen |= {position for position, condition in enumerate(conditions) if condition not in other}
+    return [condition for position, condition in enumerate(conditions) if position in chosen]
+
+
 def render_machines(
     module: Module, labels: dict[str, str], names: Names, language: str
 ) -> list[str]:
@@ -654,44 +718,48 @@ def render_machines(
             return f"'{names.show(event)}'" if language == "ko" else event
         return f"{names.show(name)}의 '{event_text(machines[name], event)}'" if language == "ko" else f"{name}.{event}"
 
-    def actor_line(actors: tuple[str, ...]) -> str:
-        """Returns the line that names the actors of an arrow, whose names keep their spaces from breaking the line."""
-        shown = ", ".join(owner_text(actor, module, names, language).replace(" ", NO_BREAK_SPACE) for actor in actors)
-        return f"({shown})"
+    enum_values = {value for enum in module.enums for value in enum.values} | {state for other in module.machines for state in other.states}
 
-    def guard_text(machine: Machine, transition: Transition) -> str:
-        if not transition.conditions:
+    def apart_text(machine: Machine, transition: Transition, formulas: list[tuple[Formula, Names]]) -> str:
+        """Returns the bracketed conditions that tell a clause apart from the clauses of its event that leave its state for another state, numbering each formula that is not a comparison in formulas."""
+        others = [
+            flattened(other.conditions)
+            for other in machine.transitions
+            if (other.source, other.event) == (transition.source, transition.event) and other.target != transition.target
+        ]
+        if not others:
             return ""
         event_names = names.choosing(machine.parameters.get(transition.event, []), labels["chosen"]).within({"this": machine.entity})
-        if language == "ko":
-            return f" [{korean_condition(transition.conditions, event_names)}]"
-        return f" [{english_condition(transition.conditions, event_names)}]"
+        parts = []
+        for condition in distinguishing(flattened(transition.conditions), others, enum_values):
+            short = short_condition(condition, event_names)
+            if short is None:
+                negated = isinstance(condition, Not)
+                base = condition.operand if isinstance(condition, Not) else condition
+                known = [formula for formula, _ in formulas]
+                if base not in known:
+                    formulas.append((base, event_names))
+                    known.append(base)
+                number = f"{labels['condition']} {known.index(base) + 1}"
+                short = (f"{number} 아님" if language == "ko" else f"not {number}") if negated else number
+            parts.append(short)
+        return f" [{', '.join(parts)}]" if parts else ""
 
-    def arrow_lines(machine: Machine) -> list[str]:
-        """Returns one arrow per pair of states, labeled with a line per clause and a line for the actors of the clauses above it."""
-        arrows: dict[tuple[str, str], list[tuple[str, tuple[str, ...]]]] = {}
+    def arrow_lines(machine: Machine, formulas: list[tuple[Formula, Names]]) -> list[str]:
+        """Returns one arrow per pair of states, labeled with a line per clause that names its event and what tells it apart from the clauses of that event that lead elsewhere."""
+        arrows: dict[tuple[str, str], list[str]] = {}
 
-        def add(source: str, target: str, text: str, actors: tuple[str, ...]) -> None:
+        def add(source: str, target: str, text: str) -> None:
             entries = arrows.setdefault((source, target), [])
-            entries += [(text, actors)] if (text, actors) not in entries else []
+            entries += [text] if text not in entries else []
 
         for transition in machine.transitions:
-            text = event_text(machine, transition.event) + guard_text(machine, transition)
-            add(transition.source, transition.target, text, tuple(transition.actors))
+            add(transition.source, transition.target, event_text(machine, transition.event) + apart_text(machine, transition, formulas))
         for name, transition, guards, path, value in entering_changes(machine):
             for state in allowed_states(guards, path, machine.states):
                 if state != value:
-                    add(state, value, changer_text(name, transition.event), ())
-        lines = []
-        for (source, target), entries in arrows.items():
-            parts: list[str] = []
-            for position, (text, actors) in enumerate(entries):
-                parts.append(text)
-                following = entries[position + 1][1] if position + 1 < len(entries) else None
-                if actors and actors != following:
-                    parts.append(actor_line(actors))
-            lines.append(f"    {diagram_id(source)} --> {diagram_id(target)}: {'<br/>'.join(parts)}")
-        return lines
+                    add(state, value, changer_text(name, transition.event))
+        return [f"    {diagram_id(source)} --> {diagram_id(target)}: {'<br/>'.join(entries)}" for (source, target), entries in arrows.items()]
 
     for machine in module.machines:
         if module.imported(machine.line):
@@ -705,7 +773,8 @@ def render_machines(
             if state_text(machine, state) != state or diagram_id(state) != state:
                 lines.append(f'    state "{state_text(machine, state)}" as {diagram_id(state)}')
         lines.append(f"    [*] --> {diagram_id(machine.initial)}")
-        lines += arrow_lines(machine)
+        formulas: list[tuple[Formula, Names]] = []
+        lines += arrow_lines(machine, formulas)
         lines += [f"    {diagram_id(terminal)} --> [*]" for terminal in machine.terminals]
         lines += ["```", ""]
         if machine.state_stored:
@@ -735,6 +804,10 @@ def render_machines(
             lines.append(
                 f"- {labels['changed_by']}: {changer_text(name, event)} -> {', '.join(state_text(machine, value) for value in values)}"
             )
+        lines += [
+            f"- {labels['condition']} {position}: `{labeled_formula(formula, formula_names)}`"
+            for position, (formula, formula_names) in enumerate(formulas, 1)
+        ]
         for event in machine.events:
             note = machine.event_notes.get(event, "")
             citation = machine.event_citations.get(event, "")

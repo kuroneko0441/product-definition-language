@@ -10,9 +10,9 @@ stateDiagram-v2
     state "승인 대기" as Applied
     state "파트너회원" as Partner
     [*] --> General
-    General --> Applied: 파트너 신청<br/>(딜러)
-    Applied --> Partner: 승인<br/>(파트너 승인 권한을 가진 계정)
-    Applied --> General: 반려<br/>(파트너 승인 권한을 가진 계정)
+    General --> Applied: 파트너 신청
+    Applied --> Partner: 승인
+    Applied --> General: 반려
     Partner --> [*]
 ```
 

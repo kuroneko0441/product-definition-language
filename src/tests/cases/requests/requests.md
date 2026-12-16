@@ -10,8 +10,8 @@ stateDiagram-v2
     state "진행 중" as Running
     state "완료" as Done
     [*] --> Waiting
-    Waiting --> Running: 시작<br/>(Labeler)
-    Running --> Done: 완료 처리<br/>(Labeler)
+    Waiting --> Running: 시작
+    Running --> Done: 완료 처리
     Done --> Waiting: '선택 작업 재개'
 ```
 

@@ -194,6 +194,8 @@ KOREAN_ORDERINGS = {
     ">=": (" 이상일 때", " 이상이고"),
 }
 ENGLISH_ORDERINGS = {"<": "less than", "<=": "at most", ">": "greater than", ">=": "at least"}
+KOREAN_SHORT_ORDERINGS = {"<": "보다 작음", "<=": " 이하", ">": "보다 큼", ">=": " 이상"}
+OPPOSITES = {"=": "!=", "!=": "=", "<": ">=", "<=": ">", ">": "<=", ">=": "<"}
 
 
 def formula_text(formula: Formula, parent: int = 0) -> str:
@@ -271,6 +273,38 @@ def flattened(conditions: list[Formula]) -> list[Formula]:
         else:
             result.append(condition)
     return result
+
+
+def compared(condition: Formula) -> tuple[Atom | InSet, bool] | None:
+    """Returns a condition that compares one name with values and whether it is negated, turning a negated comparison into the opposite one, or None for any other formula."""
+    negated = isinstance(condition, Not)
+    inner = condition.operand if isinstance(condition, Not) else condition
+    if isinstance(inner, Atom):
+        return (Atom(inner.left, OPPOSITES[inner.operator], inner.right) if negated else inner), False
+    if isinstance(inner, InSet):
+        return inner, negated
+    return None
+
+
+def short_condition(condition: Formula, names: Names) -> str | None:
+    """Words a comparison as the name and the value that it requires, or returns None for any other formula."""
+    shown = compared(condition)
+    if shown is None:
+        return None
+    inner, negated = shown
+    if not names.korean:
+        return labeled_formula(Not(inner) if negated else inner, names)
+    subject = names.show(inner.left)
+    if isinstance(inner, InSet):
+        options = " 또는 ".join(operand(names, inner.left, value) for value in inner.values)
+        return f"{subject} {options}" + (" 아님" if negated else "")
+    value = operand(names, inner.left, inner.right)
+    quoted = value.startswith("'")
+    if inner.operator == "=":
+        return f"{subject} {value}" if quoted else f"{subject} {attach(value, '과', '와')} 같음"
+    if inner.operator == "!=":
+        return f"{subject} {value} 아님" if quoted else f"{subject} {attach(value, '과', '와')} 같지 않음"
+    return f"{subject} {value}{KOREAN_SHORT_ORDERINGS[inner.operator]}"
 
 
 def korean_phrase(condition: Formula, names: Names, last: bool) -> str:

@@ -9,8 +9,8 @@ stateDiagram-v2
     state "닫힘" as Closed
     state "열림" as Open
     [*] --> Closed
-    Closed --> Open: 열기<br/>(경비원)
-    Open --> Closed: 잠그기<br/>(경비원)
+    Closed --> Open: 열기
+    Open --> Closed: 잠그기
 ```
 
 - 처음: 닫힘
