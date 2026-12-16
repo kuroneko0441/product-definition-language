@@ -102,6 +102,9 @@ def referenced_unknowns(module: Module) -> set[str]:
             continue
         for item in (*request.transitions, *request.handlings):
             referenced.update(item.assumes)
+    for reaction in module.reactions:
+        if not module.imported(reaction.line):
+            referenced.update(name for clause in reaction.clauses for name in clause.assumes)
     return referenced
 
 

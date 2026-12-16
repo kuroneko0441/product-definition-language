@@ -73,7 +73,7 @@ The declarations mean:
 
 An imported machine keeps the states, events, clauses, counters, and display text that its file gives it, and the importing module reads it like its own machine:
 
-- An imported machine is read-only. An event block or a counter declaration for it in the importing module is a syntax error, and a clause that sets it is `UNDEFINED`, while a run may replay its events and a `fair` statement may name one.
+- An imported machine is read-only. An event block or a counter declaration for it in the importing module is a syntax error, and a clause that sets it is `UNDEFINED`, while a run may replay its events and a `fair` statement may name one. A step changes the machines of two files together only through a reaction or an applied event, which the section on steps across files describes.
 - The checks of a module include an imported machine when a formula, a run, or a `fair` statement of the module names the machine or one of its counters, or when the guard of another included imported machine or an included imported `assume` reads it. They include an imported machine or an imported event without a machine whose clause changes an included imported machine or a `var` field that the module or an included imported machine reads, because it changes what the module reads, and an imported event without a machine that a run names. They also include the imported constants that these read. The checks leave out every other imported machine, event, and constant, including a machine that only a computed value names as a source.
 - An included imported machine constrains the reachable states, so an invariant, a property, an unreachable state, or a trap of the importing module is checked against what the imported machine does. The findings about the imported machine itself, such as an unhandled event, an unreachable state, or an overflow of its counter, belong to the module that declares it.
 - The checks count once the imported states that give the module the same values and step into states that it cannot tell apart either, so an imported machine that only a guard of another imported machine reads adds only the states that change what the module reads. A finding shows the values that the module does not read from one of the imported states that it stands for. An imported machine whose guard reads a define of the module keeps every state, and so does every imported machine of a module whose `fair` statement names an imported machine.
@@ -279,6 +279,68 @@ The parts mean:
 - The checker treats the event as the event of a machine with one state. Every actor is defined, a clause that accepts or changes has an actor, a clause that `time` causes has a time limit, the clauses cover every case or end with `else`, and two clauses that apply in one case give one outcome.
 - The changes take part in the checks of the module like the changes of a clause of a machine, so invariants and properties see them, and a state that only such an event enters or leaves is reachable and is not a trap. A clause that changes nothing adds no step.
 - `import` carries an event without a machine like a machine. An importing module includes it in its checks when it changes an included imported machine or a run names it, and the findings about the event belong to the module that declares it.
+
+## Steps across files
+
+A module imports only the files of its own rank or below, so a rule in which an event of one file changes the state of another file in the same step takes one of two forms. A reaction lets the importing module add its own changes to the step of an imported event. An applied event lets a clause of the importing module take the changes of an imported event without a machine in its own step.
+
+### Reactions
+
+`members.pdl` withdraws a member, and the importing module flags a badge in the same step when the gate is open:
+
+```
+import "members.pdl"
+Badge : {Clear, Flagged} init Clear cyclic
+on Member.Withdraw {
+    Gate = Open => Badge' = Flagged as flag
+}
+text { Member.Withdraw.flag why "탈퇴하면 표시한다." source "회원 규칙 8절" }
+```
+
+A reaction follows these rules:
+
+- `on <Machine>.<Event> { … }` names an event of an imported machine, and `on <Event> { … }` names an imported event without a machine. An event that the module declares, or a name that is no imported event, is `UNDEFINED`, because the clauses of an own event set the machines of the module directly.
+- A clause is `<guard> => <changes>` or `=> <changes>`, with an optional `assuming` list and `as <tag>`. A reaction refuses nothing and has no actor of its own, so `else`, `reject`, `ignore`, `accept`, an actor, a counter, and an applied event in a reaction are syntax errors.
+- The reaction takes part in every step in which the imported event takes a clause with changes. A `reject`, `ignore`, or `accept` clause of the event takes no step, so the reaction adds nothing there.
+- The guard and every condition of a change read the state before the step, as a guard of the event does. `this` names the instance of the copy of the imported machine that takes the step, and a parameter of the imported event is read by its name.
+- Each clause whose guard holds adds its changes, and the changes follow the rules of the changes of an event without a machine. Two changes of the step that set one variable to different values are a `CONTRADICTION` at the line of the reaction.
+- A change sets a machine or a `var` field of the module. A change of an imported machine is `UNDEFINED`, because the machine is read-only.
+- The `text` block attaches a rationale and a source to a clause as `<Machine>.<Event>.<tag>` or `<Event>.<tag>`.
+- `import` carries a reaction like a machine, so a module that imports the module with the reaction takes the same step.
+
+### Applied events
+
+`members.pdl` declares an event without a machine that locks the gate, and the importing module locks the gate in the step that stops the alarm:
+
+```
+event LockGate @Keeper {
+    Lock = Unlocked => Lock' = Locked
+    else reject
+}
+```
+
+```
+Alarm.Stop @Guard {
+    Alarm = On & Lock = Unlocked => Alarm' = Off & LockGate
+    else reject
+}
+```
+
+An applied event follows these rules:
+
+- A name without a next value among the changes of a clause applies that event. The event is an event without a machine of an imported file and takes no parameters, so an event of the module, an event of a machine, and an event with parameters are `UNDEFINED`, and a name with a dot is a syntax error.
+- The step applies the changes of the clause of the event that holds in the state before the step, together with the changes of the clause. An `accept` or `ignore` clause of the event adds no change.
+- When the event refuses, because a `reject` clause holds or no clause holds, the clause cannot take its step. The checker reports a case in which the guard of the clause holds and the event refuses as a `CONTRADICTION` at the line of the clause, and the event of the clause is refused in that case.
+- An event that a clause of the checked module or of a file it imports applies happens only in the steps of the clauses that apply it. An applied event may apply further imported events.
+
+### Checks of each file
+
+The checks of each module change as follows:
+
+- The file that declares the imported event checks the event without the reactions and the clauses that apply it. An event without a machine that another file applies stays an event that its actors can cause at any time there, so its invariants and properties hold whenever the other file applies it. The findings about the event and its machine belong to that file, as for every imported machine.
+- The module with a reaction or an applied event checks the combined steps. Its invariants, properties, unreachable states, and traps see the changes of the reactions and the cases of the applied events, and the module includes the imported machine of each event that it answers or applies with the machines that the guards of the event read.
+- A module that imports the module with the reaction or the applied event checks the same combined steps once its checks include the machines that they change, and the findings about the reaction or the clause belong to the module that declares it.
+- When the checks count imported states once for each group, an imported event that a reaction answers is explored with the rest of the module. Its copy without the changes of the reactions tells the imported states apart, and the module reads only the conditions that the reactions add, so the groups of the imported states keep the steps of the reactions.
 
 ## Permissions
 
@@ -543,9 +605,9 @@ A design file reaches no level. `pdl build` writes a document that lists the lin
 A finding is one hole or one note that the compiler reports about a module, with a kind, a source file and line, and a message. A finding with a counterexample also retells it as a sentence in the labels of the `text` block, which names the actor, the event, and the parameter values of each step and the values that the counterexample ends with. A blocking finding fails the build. The blocking kinds at the default required level are:
 
 - `SYNTAX`: the module or a file it imports does not follow this reference.
-- `UNDEFINED`: a name is used but not defined, a clause sets a field without the `var` mark, a counter of another machine, or an imported machine, a value is outside the set of a field, a parameter ranges over a set that is not an enum or a scoped entity, or a `fair` statement names an event whose guard reads a free value.
+- `UNDEFINED`: a name is used but not defined, a clause sets a field without the `var` mark, a counter of another machine, or an imported machine, a value is outside the set of a field, a parameter ranges over a set that is not an enum or a scoped entity, a `fair` statement names an event whose guard reads a free value, a reaction names no imported event, or a clause applies an event that is not an imported event without a machine and without parameters.
 - `DUPLICATE`: a name or enum value is defined twice.
-- `CONTRADICTION`: two rules or two clauses give different outcomes for the same case, two changes of one clause set one variable to different values, the assumptions exclude every case, or two laws cannot hold together.
+- `CONTRADICTION`: two rules or two clauses give different outcomes for the same case, two changes of one clause or of the reactions to one step set one variable to different values, a clause applies an imported event that refuses in a case where the guard of the clause holds, the assumptions exclude every case, or two laws cannot hold together.
 - `UNCOVERED`: a combination of actor, action, entity, and condition world, a state, event, and guard world, or an event without a machine and a guard world, has no rule.
 - `OWNERLESS`: a transition or a clause that accepts an event has no actor.
 - `INAPPLICABLE`: a rule applies an action to an actor or entity that the action declaration excludes.

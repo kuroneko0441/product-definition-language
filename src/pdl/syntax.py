@@ -43,6 +43,7 @@ from .model import (
     Parameter,
     Predicate,
     Premise,
+    Reaction,
     Reference,
     Request,
     Rule,
@@ -111,6 +112,7 @@ class Clause:
     actors: list[str] | None = None
     assumes: list[str] = field(default_factory=list)
     tag: str = ""
+    applies: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -576,6 +578,7 @@ class Parser:
             "const": self.constant,
             "text": self.text,
             "event": self.request,
+            "on": self.reaction,
         }
         while (token := self.peek()) is not None:
             if token.kind != "word":
@@ -687,6 +690,39 @@ class Parser:
         module.requests.append(Request(line, name, parameters=parameters))
         module.definitions.append(("event", name, line))
 
+    def reaction(self, module: Module) -> None:
+        line = self.expect("on").line
+        first = self.word()
+        machine, event = (first, self.word()) if self.accept(".") else ("", first)
+        reaction = Reaction(line, machine, event)
+        self.expect("{")
+        while not self.accept("}"):
+            token = self.peek()
+            if token is not None and token.kind == "word" and token.value in ("else", *OUTCOMES):
+                message = f"a reaction to {reaction.title} only adds changes, so it takes no {token.value}"
+                raise PdlSyntaxError(token.line, message)
+            clause = self.clause("")
+            if clause.kind != "move":
+                raise PdlSyntaxError(clause.line, f"a reaction to {reaction.title} only adds changes, so it takes no {clause.kind}")
+            if not (clause.updates or clause.changes or clause.effects or clause.applies):
+                message = f"a clause of the reaction to {reaction.title} names the changes that it adds"
+                raise PdlSyntaxError(clause.line, message)
+            if clause.actors is not None:
+                message = f"a reaction to {reaction.title} happens in the step of that event, so its clauses name no actor"
+                raise PdlSyntaxError(clause.line, message)
+            if clause.effects or clause.applies:
+                message = f"a reaction to {reaction.title} sets machines and var fields, so it sets no counter and applies no event"
+                raise PdlSyntaxError(clause.line, message)
+            transition = Transition(clause.line, "", "", event, [], "", clause.assumes, clause.guard)
+            transition.updates = clause.updates
+            transition.changes = clause.changes
+            reaction.clauses.append(transition)
+            if clause.tag:
+                self.tags.setdefault((*((machine,) if machine else ()), event, clause.tag), []).append(transition)
+        if not reaction.clauses:
+            raise PdlSyntaxError(line, f"a reaction to {reaction.title} needs at least one clause")
+        module.reactions.append(reaction)
+
     def clause(self, machine: str) -> Clause:
         token = self.peek()
         if token is None:
@@ -746,6 +782,13 @@ class Parser:
                 raise PdlSyntaxError(line, "parentheses in an outcome hold a change for every instance, which starts with all")
             clause.changes.append(self.every_change())
             self.expect(")")
+            return
+        if not self.at_change():
+            # A name without a next value applies an imported event without a machine in the step of the clause.
+            applied = self.path()
+            if "." in applied:
+                raise PdlSyntaxError(line, f"a clause applies an event without a machine by its name, not {applied}")
+            clause.applies.append(applied)
             return
         name = self.path()
         self.expect("'")
@@ -1210,6 +1253,7 @@ class Parser:
             transition = Transition(clause.line, state, target or state, block.event, actors, "", clause.assumes, held, clause.effects)
             transition.updates = updates
             transition.changes = clause.changes
+            transition.applies = clause.applies
             transition.stays = not target
             machine.transitions.append(transition)
             placed.append(transition)
@@ -1234,6 +1278,7 @@ class Parser:
         transition = Transition(clause.line, "", "", request.name, actors, "", clause.assumes, clause.guard)
         transition.updates = clause.updates
         transition.changes = clause.changes
+        transition.applies = clause.applies
         transition.stays = True
         request.transitions.append(transition)
         placed.append(transition)
@@ -1460,6 +1505,7 @@ def merge_imports(module: Module, source: Path, files: ImportedFiles, closures: 
         module.unknowns += fresh(imported.unknowns)
         module.machines += fresh(imported.machines)
         module.requests += fresh(imported.requests)
+        module.reactions += fresh(imported.reactions)
         module.constants += fresh(imported.constants)
         module.premises += fresh(imported.premises)
         module.bindings += fresh(imported.bindings)
