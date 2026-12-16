@@ -23,6 +23,7 @@ from pdl.checks import (
     compile_text,
     entering,
     kind_level,
+    open_worlds,
     without_unread_imports,
 )
 from pdl.cli import check_consistency, main
@@ -346,9 +347,33 @@ class SeededHoleTest(unittest.TestCase):
         self.assertEqual(raised.exception.line, 2)
 
 
+INSTANCE_MACHINE = (
+    "module m\nactor A\nE key (id) passive { id: Text }\nscope E 2\nFlag : {On, Off}\n"
+    "M of E : {Open, Rejected, Done} init Open final {Done}\n"
+    "M.Reject @A {\nM = Open => M' = Rejected\nelse reject\n}\n"
+)
+
+
 class MachineTest(unittest.TestCase):
     def test_covered_machine_and_scenario_pass(self):
         self.assertEqual(blocking_kinds(COVERED_MACHINE), Counter())
+
+    def test_a_named_condition_that_reads_the_machine_through_this_reads_the_source_state(self):
+        text = INSTANCE_MACHINE + (
+            "pred revivable(r): !(r.M = Rejected & Flag = On)\n"
+            "M.Approve @A {\nM in {Open, Rejected} & revivable(this) => M' = Done\nM = Rejected & Flag = On => reject\n}\n"
+        )
+        self.assertEqual(blocking_kinds(text), Counter())
+        approve = [t for t in parse_module(text).machines[0].transitions if t.event == "Approve"]
+        self.assertEqual([(t.source, t.conditions) for t in approve], [("Open", []), ("Rejected", [Not(Atom("Flag", "=", "On"))])])
+
+    def test_a_guard_reads_the_machine_by_its_name_inside_parentheses(self):
+        text = INSTANCE_MACHINE + "M.Approve @A {\n(M = Open | Flag = On) & M != Done => M' = Done\nelse reject\n}\n"
+        self.assertEqual(blocking_kinds(text), Counter())
+        approve = [(t.source, t.conditions) for t in parse_module(text).machines[0].transitions if t.event == "Approve"]
+        self.assertEqual(approve, [("Open", []), ("Rejected", [Atom("Flag", "=", "On")])])
+        change = INSTANCE_MACHINE + "M.Close @A {\nM = Open => all e in E: M = Open & e != this => e.M' = Done\nelse reject\n}\n"
+        self.assertEqual(blocking_kinds(change)["UNDEFINED"], 0)
 
     def test_unreachable_trap_and_unhandled_states(self):
         text = (
@@ -841,7 +866,38 @@ FLAGGED = (
 )
 
 
+MANY_INPUTS = (
+    "module m\nactor A\nPick : {Yes, No}\nGrade : {G1, G2, G3, G4}\n"
+    + "".join(f"F{number} : {{G1, G2, G3, G4}}\n" for number in range(1, 8))
+    + "E key (id) passive {\nid: Text\npick: Pick\nmarked: Pick var init No\n}\nscope E 2\n"
+    "S of E : {Idle, Done, Other} init Idle final {Done, Other}\n"
+    "S.Mark @A {\nS = Idle => S' = Other & this.marked' = Yes\nelse reject\n}\n"
+    "event Go @A {\n(some e in E: e.pick = Yes) & (all e in E: e.pick = Yes => e.S = Idle)"
+    + "".join(f" & F{number} != G4" for number in range(1, 8))
+    + " => all e in E: e.pick = Yes => e.S' = Done\nelse reject\n}\n"
+    "inv done_unmarked: all e in E: e.S = Done => e.marked = No\n"
+)
+
+
 class SystemSemanticsTest(unittest.TestCase):
+    def test_a_clause_with_too_many_combinations_to_enumerate_keeps_its_guard(self):
+        self.assertEqual(Counter(f.kind for f in unraced(check(parse_module(MANY_INPUTS)))), Counter())
+        broken = MANY_INPUTS.replace("(all e in E: e.pick = Yes => e.S = Idle)", "(all e in E: e.pick = Yes => e.S != Done)")
+        [finding] = unraced(check(parse_module(broken)))
+        self.assertEqual(finding.kind, "INVARIANT_VIOLATED")
+        self.assertIn("E1.S: Mark -> Go", finding.message)
+
+    def test_the_combinations_of_a_clause_leave_out_the_values_of_the_configuration(self):
+        text = MANY_INPUTS.replace("inv done_unmarked", "assume calm: all e in E: e.S = Done => F1 != G3\ninv done_unmarked")
+        module, _ = expand(parse_module(text))
+        index = Index(module)
+        fixed = {"E1.S", "E2.S", "E1.marked", "E2.marked"}
+        combinations, joint = open_worlds(index, {"F1"}, fixed)
+        assert combinations is not None
+        self.assertEqual(len(combinations), 4)
+        self.assertEqual(set(combinations[0]), {"F1"})
+        self.assertEqual(joint, [formula for formula, _ in index.invariant_terms])
+
     def test_findings_follow_the_declared_state_order(self):
         text = (
             "module m\nexternal Ext\nFlag : {On, Off}\n"
@@ -3250,6 +3306,14 @@ class ImportedMachineTest(unittest.TestCase):
         self.assertEqual((pruned.machines, pruned.constants), ([], []))
         self.assertEqual([machine.name for machine in module.machines], ["Noise"])
 
+    def test_a_computed_value_names_an_imported_machine_without_checking_it(self):
+        text = POSE_AUDIT.replace("module pose_audit", "module pose_total") + "derive Total of Photo : Int from PoseLabeling\n"
+        module = self.parse(text.replace("Audit.Pass", "Audit.Skip").replace("this.PoseLabeling = Reviewed", "Audit = Open"), pose_labels=POSE_LABELS)
+        self.assertEqual([machine.name for machine in without_unread_imports(module).machines], ["Audit"])
+        self.assertEqual(check(module), [])
+        missing = self.parse(text.replace("from PoseLabeling", "from Missing"))
+        self.assertEqual([f.kind for f in check(missing)], ["UNDEFINED"])
+
     def test_a_module_cannot_change_an_imported_machine(self):
         (self.root / "labels.pdl").write_text(LABELS, encoding="utf-8")
         for statement in ("Label.Review @Auditor {\nLabel = Pending => ignore\n}\n", "Label.Drop @Auditor {\n}\n", "Label.Tries : 0..2\n"):
@@ -3414,6 +3478,74 @@ class ImportedMachineTest(unittest.TestCase):
         parsed = plan.designs[0][1]
         self.assertEqual(check_design(parsed, beside(design)), [])
         self.assertIn("| 라벨의 'Review' | labels |", render_design(parsed, beside(design), []))
+
+
+SHARED_ORDER = 'module common\nactor Clerk\nOrder key (id) passive { id: Text }\ntext { Order "주문" Order.id "식별자" }\n'
+
+
+class EntitySliceTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def parse(self, text: str, **files: str) -> Module:
+        for name, content in files.items():
+            (self.root / f"{name}.pdl").write_text(content, encoding="utf-8")
+        return parse_module(text, self.root / "main.pdl")
+
+    def test_an_importing_module_adds_fields_to_an_imported_entity(self):
+        text = (
+            'module m\nimport "common.pdl"\nGrade : {Gold, Plain}\n'
+            "Order key (id) passive {\nid: Text\ngrade: Grade fixed\n}\nscope Order 1\n"
+            'Flow of Order : {Open, Shipped} init Open final {Shipped}\n'
+            "Flow.Ship @Clerk {\nFlow = Open & this.grade = Gold => Flow' = Shipped\nelse reject\n}\n"
+            "Flow.Force @Clerk {\nFlow = Open => Flow' = Shipped\nelse reject\n}\n"
+            'text { Order.grade "등급" }\n'
+        )
+        module = self.parse(text, common=SHARED_ORDER)
+        self.assertEqual([f for f in check(module) if f.blocking], [])
+        [order] = module.entities
+        self.assertEqual((order.fields, order.fixed, order.label), ([("id", "Text"), ("grade", "Grade")], ["grade"], "주문"))
+        self.assertEqual(order.field_labels, {"id": "식별자", "grade": "등급"})
+        self.assertFalse(module.imported(order.line), "the slice of the importing module names the joined entity")
+
+    def test_slices_of_two_imported_files_join_in_the_importing_module(self):
+        noted = SHARED_ORDER.replace("module common", "module noted").replace("id: Text }", "id: Text\nnote: Text }")
+        dated = SHARED_ORDER.replace("module common\nactor Clerk", "module dated").replace("id: Text }", "id: Text\nday: Day }")
+        module = self.parse('module m\nimport "noted.pdl"\nimport "dated.pdl"\n', noted=noted, dated=dated)
+        self.assertEqual([f for f in check(module) if f.blocking], [])
+        self.assertEqual([entity.fields for entity in module.entities], [[("id", "Text"), ("note", "Text"), ("day", "Day")]])
+        self.assertEqual(module.entities[0].line, parse_module(noted, self.root / "noted.pdl").entities[0].line + 1_000_000)
+
+    def test_slices_that_disagree_stay_apart_as_a_duplicate_of_the_importing_module(self):
+        text = 'module m\nimport "common.pdl"\n\nOrder key (code) passive {\ncode: Text\nid: Day\n}\n'
+        [finding] = [f for f in check(self.parse(text, common=SHARED_ORDER)) if f.blocking]
+        self.assertEqual((finding.kind, finding.path, finding.line), ("DUPLICATE", None, 4))
+        reason = "cannot be joined: key code against id; field id is Day against Text"
+        self.assertEqual(finding.message, f"Order is defined twice (line 4 and line 3 of common.pdl), and the slices of the entity {reason}")
+        fixed = 'module m\nimport "common.pdl"\nOrder key (id) passive { id: Text fixed }\n'
+        [finding] = [f for f in check(self.parse(fixed)) if f.blocking]
+        self.assertIn("field id is fixed against neither fixed nor var", finding.message)
+        added = 'module m\nimport "common.pdl"\nOrder key (id) passive { id: Text\nday: Day }\nOrder { id: Text\nnote: Text }\n'
+        self.assertEqual([(f.kind, f.line) for f in check(self.parse(added)) if f.blocking], [("DUPLICATE", 5)])
+
+    def test_one_file_that_declares_an_entity_twice_holds_a_duplicate(self):
+        text = 'module m\nimport "common.pdl"\nOrder { day: Day }\nOrder { note: Text }\n'
+        findings = [(f.kind, f.line) for f in check(self.parse(text, common=SHARED_ORDER)) if f.blocking]
+        self.assertEqual(findings, [("DUPLICATE", 4)])
+
+    def test_an_imported_file_labels_a_field_of_a_file_that_the_importing_module_imports_first(self):
+        middle = 'module middle\nimport "common.pdl"\ntext { Order.id "주문 번호" }\n'
+        module = self.parse('module m\nimport "common.pdl"\nimport "middle.pdl"\n', common=SHARED_ORDER, middle=middle)
+        self.assertEqual(module.entities[0].field_labels, {"id": "주문 번호"})
+        self.assertEqual([f for f in check(module) if f.blocking], [])
+
+    def test_the_duplicate_of_an_imported_slice_is_reported_in_the_importing_module(self):
+        text = 'module m\nimport "common.pdl"\nOrder key (id) passive { id: Day }\n'
+        [finding] = [f for f in check(self.parse(text, common=SHARED_ORDER)) if f.blocking]
+        self.assertEqual((finding.path, finding.line), (None, 3))
+        self.assertIn("(line 3 and line 3 of common.pdl)", finding.message)
 
 
 POSES = """

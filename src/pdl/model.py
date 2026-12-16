@@ -448,6 +448,10 @@ class Module:
     predicates: list[Predicate] = field(default_factory=list)
     functions: list[Function] = field(default_factory=list)
     sources: list[tuple[int, Path]] = field(default_factory=list)
+    # Why a slice of an entity that another file also declares stays apart, by the line of the slice.
+    slice_conflicts: dict[int, str] = field(default_factory=dict)
+    # The entity of every machine that the module declares or imports, also of an imported machine that its checks leave out.
+    machine_entities: dict[str, str] = field(default_factory=dict)
 
     def locate(self, line: int) -> tuple[Path | None, int]:
         for offset, path in reversed(self.sources):
