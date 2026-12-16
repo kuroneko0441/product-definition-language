@@ -3306,6 +3306,14 @@ class ImportedMachineTest(unittest.TestCase):
         self.assertEqual((pruned.machines, pruned.constants), ([], []))
         self.assertEqual([machine.name for machine in module.machines], ["Noise"])
 
+    def test_a_computed_value_names_an_imported_machine_without_checking_it(self):
+        text = POSE_AUDIT.replace("module pose_audit", "module pose_total") + "derive Total of Photo : Int from PoseLabeling\n"
+        module = self.parse(text.replace("Audit.Pass", "Audit.Skip").replace("this.PoseLabeling = Reviewed", "Audit = Open"), pose_labels=POSE_LABELS)
+        self.assertEqual([machine.name for machine in without_unread_imports(module).machines], ["Audit"])
+        self.assertEqual(check(module), [])
+        missing = self.parse(text.replace("from PoseLabeling", "from Missing"))
+        self.assertEqual([f.kind for f in check(missing)], ["UNDEFINED"])
+
     def test_a_module_cannot_change_an_imported_machine(self):
         (self.root / "labels.pdl").write_text(LABELS, encoding="utf-8")
         for statement in ("Label.Review @Auditor {\nLabel = Pending => ignore\n}\n", "Label.Drop @Auditor {\n}\n", "Label.Tries : 0..2\n"):

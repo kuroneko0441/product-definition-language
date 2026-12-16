@@ -519,9 +519,8 @@ def module_names(module: Module, machines: list[Machine]) -> set[str]:
     names |= {scenario.machine for scenario in module.scenarios} | {machine for _, machine, _, _ in module.fair}
     for scenario in module.joint_scenarios:
         names |= {*scenario.start, *scenario.expect, *(machine or event for machine, event in scenario.events)}
-    paths = [item for screen in module.screens for item in screen.shows]
-    paths += [path for derivation in module.derivations for path in (derivation.source, *derivation.sources)]
-    return names | {part for path in paths for part in path.split(".")}
+    # A computed value and a screen only name what they show, so the machines they name join no check of the states.
+    return names
 
 
 def changed_names(owner: Machine | Request) -> set[str]:
@@ -571,7 +570,8 @@ def without_unread_imports(module: Module) -> Module:
     constants = [constant for constant in module.constants if not module.imported(constant.line) or constant.name in names]
     premises = [premise for premise in module.premises if module.locate(premise.line)[0] in files]
     requests = [request for request in module.requests if not module.imported(request.line) or id(request) in kept]
-    return replace(module, machines=machines, requests=requests, constants=constants, premises=premises)
+    entities = {machine.name: machine.entity for machine in module.machines}
+    return replace(module, machines=machines, requests=requests, constants=constants, premises=premises, machine_entities=entities)
 
 
 def premise_holes(module: Module, premises: list[Premise]) -> list[Finding]:
@@ -908,6 +908,7 @@ def check_views(module: Module, index: Index) -> list[Finding]:
     computed = {derivation.name: derivation for derivation in module.derivations if derivation.type}
     # Expansion renames each copy of a machine of an entity to <instance>.<machine>, and a source names the machine.
     machines = {machine.name.rpartition(".")[2]: machine.entity for machine in index.machines.values()}
+    machines = {**module.machine_entities, **machines}
     for derivation in module.derivations:
         enum = index.enums.get(derivation.source)
         if derivation.entity not in index.entities:
