@@ -3416,6 +3416,74 @@ class ImportedMachineTest(unittest.TestCase):
         self.assertIn("| 라벨의 'Review' | labels |", render_design(parsed, beside(design), []))
 
 
+SHARED_ORDER = 'module common\nactor Clerk\nOrder key (id) passive { id: Text }\ntext { Order "주문" Order.id "식별자" }\n'
+
+
+class EntitySliceTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def parse(self, text: str, **files: str) -> Module:
+        for name, content in files.items():
+            (self.root / f"{name}.pdl").write_text(content, encoding="utf-8")
+        return parse_module(text, self.root / "main.pdl")
+
+    def test_an_importing_module_adds_fields_to_an_imported_entity(self):
+        text = (
+            'module m\nimport "common.pdl"\nGrade : {Gold, Plain}\n'
+            "Order key (id) passive {\nid: Text\ngrade: Grade fixed\n}\nscope Order 1\n"
+            'Flow of Order : {Open, Shipped} init Open final {Shipped}\n'
+            "Flow.Ship @Clerk {\nFlow = Open & this.grade = Gold => Flow' = Shipped\nelse reject\n}\n"
+            "Flow.Force @Clerk {\nFlow = Open => Flow' = Shipped\nelse reject\n}\n"
+            'text { Order.grade "등급" }\n'
+        )
+        module = self.parse(text, common=SHARED_ORDER)
+        self.assertEqual([f for f in check(module) if f.blocking], [])
+        [order] = module.entities
+        self.assertEqual((order.fields, order.fixed, order.label), ([("id", "Text"), ("grade", "Grade")], ["grade"], "주문"))
+        self.assertEqual(order.field_labels, {"id": "식별자", "grade": "등급"})
+        self.assertFalse(module.imported(order.line), "the slice of the importing module names the joined entity")
+
+    def test_slices_of_two_imported_files_join_in_the_importing_module(self):
+        noted = SHARED_ORDER.replace("module common", "module noted").replace("id: Text }", "id: Text\nnote: Text }")
+        dated = SHARED_ORDER.replace("module common\nactor Clerk", "module dated").replace("id: Text }", "id: Text\nday: Day }")
+        module = self.parse('module m\nimport "noted.pdl"\nimport "dated.pdl"\n', noted=noted, dated=dated)
+        self.assertEqual([f for f in check(module) if f.blocking], [])
+        self.assertEqual([entity.fields for entity in module.entities], [[("id", "Text"), ("note", "Text"), ("day", "Day")]])
+        self.assertEqual(module.entities[0].line, parse_module(noted, self.root / "noted.pdl").entities[0].line + 1_000_000)
+
+    def test_slices_that_disagree_stay_apart_as_a_duplicate_of_the_importing_module(self):
+        text = 'module m\nimport "common.pdl"\n\nOrder key (code) passive {\ncode: Text\nid: Day\n}\n'
+        [finding] = [f for f in check(self.parse(text, common=SHARED_ORDER)) if f.blocking]
+        self.assertEqual((finding.kind, finding.path, finding.line), ("DUPLICATE", None, 4))
+        reason = "cannot be joined: key code against id; field id is Day against Text"
+        self.assertEqual(finding.message, f"Order is defined twice (line 4 and line 3 of common.pdl), and the slices of the entity {reason}")
+        fixed = 'module m\nimport "common.pdl"\nOrder key (id) passive { id: Text fixed }\n'
+        [finding] = [f for f in check(self.parse(fixed)) if f.blocking]
+        self.assertIn("field id is fixed against neither fixed nor var", finding.message)
+        added = 'module m\nimport "common.pdl"\nOrder key (id) passive { id: Text\nday: Day }\nOrder { id: Text\nnote: Text }\n'
+        self.assertEqual([(f.kind, f.line) for f in check(self.parse(added)) if f.blocking], [("DUPLICATE", 5)])
+
+    def test_one_file_that_declares_an_entity_twice_holds_a_duplicate(self):
+        text = 'module m\nimport "common.pdl"\nOrder { day: Day }\nOrder { note: Text }\n'
+        findings = [(f.kind, f.line) for f in check(self.parse(text, common=SHARED_ORDER)) if f.blocking]
+        self.assertEqual(findings, [("DUPLICATE", 4)])
+
+    def test_an_imported_file_labels_a_field_of_a_file_that_the_importing_module_imports_first(self):
+        middle = 'module middle\nimport "common.pdl"\ntext { Order.id "주문 번호" }\n'
+        module = self.parse('module m\nimport "common.pdl"\nimport "middle.pdl"\n', common=SHARED_ORDER, middle=middle)
+        self.assertEqual(module.entities[0].field_labels, {"id": "주문 번호"})
+        self.assertEqual([f for f in check(module) if f.blocking], [])
+
+    def test_the_duplicate_of_an_imported_slice_is_reported_in_the_importing_module(self):
+        text = 'module m\nimport "common.pdl"\nOrder key (id) passive { id: Day }\n'
+        [finding] = [f for f in check(self.parse(text, common=SHARED_ORDER)) if f.blocking]
+        self.assertEqual((finding.path, finding.line), (None, 3))
+        self.assertIn("(line 3 and line 3 of common.pdl)", finding.message)
+
+
 POSES = """
 module poses
 permission PoseLabel, PoseReview, ReopenTask

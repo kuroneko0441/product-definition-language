@@ -62,7 +62,8 @@ const limit : 1..5 assuming limit_decided
 
 The declarations mean:
 
-- `import` merges the enums, entities, terms, declarations, unknowns, constants, scopes, machines, events without a machine, named conditions and paths, and `assume` statements of another file, resolved relative to the importing file. A cycle, a missing file, or a file that is not readable UTF-8 text is a syntax error.
+- `import` merges the enums, entities, terms, declarations, unknowns, constants, scopes, machines, events without a machine, named conditions and paths, and `assume` statements of another file, resolved relative to the importing file. A cycle, a missing file, or a file that is not readable UTF-8 text is a syntax error. Each file sees everything that it imports, whatever order the importing module lists its imports in.
+- An entity that the importing module and an imported file, or two imported files, each declare is one entity with the fields of every slice. The slices take the same `key`, or one of them takes none, and a field that two slices list has the same type and the same `fixed` or `var init` mark. The importing module adds its own fields and machines to an entity of a shared file this way, and its slice decides whether the entity is passive. Slices that disagree stay apart and are reported as `DUPLICATE` with the difference, and so is an entity that one file declares twice.
 - `term` names a concept that the product definition uses without modeling it.
 - `<Name> : {…}` declares an enum, which is a closed set of at least one value and a variable that holds one of them.
 - `<Name> { … }` declares an entity with typed fields, an optional `key`, and a `passive` flag. The flag takes the entity out of the permission rules, so the coverage check does not require a rule for it.

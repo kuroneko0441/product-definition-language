@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple, TypeVar
 
@@ -1332,33 +1332,118 @@ def load_imports(tokens: list[Token], source: Path | None, stack: list[Path | No
         load_imports(files.tokens[target], target, [*stack, target], files)
 
 
-def merge_imports(module: Module, source: Path, merged: set[Path], files: ImportedFiles) -> None:
+def imported_closure(target: Path, files: ImportedFiles, closures: dict[Path, Module]) -> Module:
+    """Returns the module of an imported file with everything that it imports, parsing each file once per build."""
+    if target in closures:
+        return closures[target]
+    parser = Parser(files.tokens[target], files.shorthands(target))
+    imported = parser.module()
+    imported.sources = files.sources
+    if imported.imports:
+        merge_imports(imported, target, files, closures)
+        parser.refuse_foreign(imported)
+        parser.place_texts(imported)
+        parser.place_runs(imported)
+    closures[target] = imported
+    return imported
+
+
+def merge_imports(module: Module, source: Path, files: ImportedFiles, closures: dict[Path, Module]) -> None:
+    # A file that two imports reach shares its definitions with both, so each definition joins the module once.
+    joined: set[int] = set()
+
+    def fresh(items: list) -> list:
+        kept = [item for item in items if id(item) not in joined]
+        joined.update(id(item) for item in kept)
+        return kept
+
     for _, relative in module.imports:
-        target = (source.parent / relative).resolve()
-        if target in merged:
-            continue
-        parser = Parser(files.tokens[target], files.shorthands(target))
-        imported = parser.module()
-        merged.add(target)
-        merge_imports(imported, target, merged, files)
-        if imported.imports:
-            parser.refuse_foreign(imported)
-            parser.place_texts(imported)
-            parser.place_runs(imported)
-        module.enums += imported.enums
-        module.entities += imported.entities
-        module.terms += imported.terms
-        module.declarations += imported.declarations
-        module.unknowns += imported.unknowns
-        module.machines += imported.machines
-        module.requests += imported.requests
-        module.constants += imported.constants
-        module.premises += imported.premises
+        imported = imported_closure((source.parent / relative).resolve(), files, closures)
+        module.enums += fresh(imported.enums)
+        module.entities += fresh(imported.entities)
+        module.terms += fresh(imported.terms)
+        module.declarations += fresh(imported.declarations)
+        module.unknowns += fresh(imported.unknowns)
+        module.machines += fresh(imported.machines)
+        module.requests += fresh(imported.requests)
+        module.constants += fresh(imported.constants)
+        module.premises += fresh(imported.premises)
         for name, count in imported.scopes.items():
             if name not in module.scopes:
                 module.scopes[name] = count
                 module.scope_lines[name] = imported.scope_lines[name]
-        module.definitions += [item for item in imported.definitions if item[0] in IMPORTED_KINDS]
+        known = set(module.definitions)
+        module.definitions += [item for item in imported.definitions if item[0] in IMPORTED_KINDS and item not in known]
+    join_slices(module)
+
+
+def slice_conflict(first: EntityDefinition, other: EntityDefinition) -> str:
+    """Describes why two slices of one entity cannot form one entity, or returns an empty string when they can."""
+
+    def mark(entity: EntityDefinition, name: str) -> str:
+        if name in entity.fixed:
+            return "fixed"
+        return f"var init {entity.starts[name]}" if name in entity.starts else "neither fixed nor var"
+
+    parts = []
+    if first.key and other.key and first.key != other.key:
+        parts.append(f"key {', '.join(first.key)} against {', '.join(other.key)}")
+    types = dict(first.fields)
+    for name, type_name in other.fields:
+        if name not in types:
+            continue
+        if types[name] != type_name:
+            parts.append(f"field {name} is {types[name]} against {type_name}")
+        elif mark(first, name) != mark(other, name):
+            parts.append(f"field {name} is {mark(first, name)} against {mark(other, name)}")
+    return "; ".join(parts)
+
+
+def join_slices(module: Module) -> None:
+    """Joins the slices of one entity that different files declare into one entity, when their keys and shared fields agree."""
+    wholes: dict[str, EntityDefinition] = {}
+    copied: set[str] = set()
+    entities: list[EntityDefinition] = []
+    joined: set[int] = set()
+    for entity in module.entities:
+        whole = wholes.get(entity.name)
+        if whole is None:
+            wholes[entity.name] = entity
+            entities.append(entity)
+            continue
+        # One file that declares an entity twice holds a duplicate, which the check reports.
+        conflict = slice_conflict(whole, entity)
+        if conflict or module.locate(whole.line)[0] == module.locate(entity.line)[0]:
+            if conflict:
+                module.slice_conflicts[entity.line] = conflict
+            entities.append(entity)
+            continue
+        if entity.name not in copied:
+            # The imported files share their entities with other imports, so the joined entity is a copy.
+            copied.add(entity.name)
+            position = entities.index(whole)
+            whole = replace(
+                whole,
+                key=list(whole.key),
+                fields=list(whole.fields),
+                fixed=list(whole.fixed),
+                starts=dict(whole.starts),
+                field_labels=dict(whole.field_labels),
+                field_notes=dict(whole.field_notes),
+            )
+            wholes[entity.name] = entities[position] = whole
+        whole.key = whole.key or list(entity.key)
+        names = dict(whole.fields)
+        whole.fields += [item for item in entity.fields if item[0] not in names]
+        whole.fixed += [name for name in entity.fixed if name not in names]
+        whole.starts = {**entity.starts, **whole.starts}
+        whole.field_labels = {**entity.field_labels, **whole.field_labels}
+        whole.field_notes = {**entity.field_notes, **whole.field_notes}
+        whole.label = whole.label or entity.label
+        whole.why = whole.why or entity.why
+        joined.add(entity.line)
+    module.entities = entities
+    module.definitions = [item for item in module.definitions if item[0] != "entity" or item[2] not in joined]
 
 
 def parse_module(text: str, source: Path | None = None) -> Module:
@@ -1384,7 +1469,7 @@ def parse_module(text: str, source: Path | None = None) -> Module:
     if module.imports:
         assert source is not None and resolved is not None
         try:
-            merge_imports(module, source, {resolved}, files)
+            merge_imports(module, source, files, {})
             parser.refuse_foreign(module)
             parser.place_texts(module)
             parser.place_runs(module)

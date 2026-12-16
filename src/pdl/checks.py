@@ -656,9 +656,13 @@ def check_definitions(module: Module, index: Index) -> list[Finding]:
 
     for _, name, line in module.definitions:
         if name in first:
-            findings.append(
-                Finding("DUPLICATE", f"{name} is defined twice ({place(first[name])} and {place(line)})", line, subject=(name,))
-            )
+            message = f"{name} is defined twice ({place(first[name])} and {place(line)})"
+            conflict = module.slice_conflicts.get(line) or module.slice_conflicts.get(first[name])
+            if conflict:
+                message += f", and the slices of the entity cannot be joined: {conflict}"
+            # The finding stays in the module that checks it when one of the definitions is its own.
+            own = first[name] if module.imported(line) and not module.imported(first[name]) else line
+            findings.append(Finding("DUPLICATE", message, own, subject=(name,)))
         else:
             first[name] = line
     return findings
