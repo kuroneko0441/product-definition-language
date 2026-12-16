@@ -1774,6 +1774,64 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
     if size > SYSTEM_LIMIT:
         return findings + solved()
 
+    # The enum combinations that enable an action depend only on the values that its combinations, guard, and changes read.
+    reading: dict[int, list[str]] = {}
+    guarded_by: dict[int, list[str]] = {}
+    settled_guards: dict[int, tuple[list[Formula], list[Formula]]] = {}
+    tested: dict[int, tuple[list[Formula], list[Formula]]] = {}
+    # The combinations of an action grouped by the values they give to the names of a configuration, which they must agree with.
+    overlaps: dict[int, list[str]] = {}
+    grouped: dict[int, dict[tuple[str, ...], list[dict[str, str]]]] = {}
+    for action in actions:
+        scope = scopes[id(action)]
+        overlaps[id(action)] = [name for name in names if scope and name in scope[0]]
+        groups: dict[tuple[str, ...], list[dict[str, str]]] = {}
+        for world in scope:
+            groups.setdefault(tuple(world[name] for name in overlaps[id(action)]), []).append(world)
+        grouped[id(action)] = groups
+        known = (set(scope[0]) if scope else set()) | set(names)
+        guard = [condition for condition in action.guard if free_enums(condition, index) <= known]
+        later = [formula for formula in action.after if free_enums(formula, index) <= known]
+        guarding = (set(scope[0]) if scope else set()) | guard_enums(guard, index)
+        read = guarding | guard_enums(later, index)
+        for name, update in action.updates:
+            if isinstance(update, Increase):
+                read |= {name, update.ceiling}
+        guarded_by[id(action)] = [name for name in names if name in guarding]
+        alone = [condition for condition in guard if free_enums(condition, index) <= set(names)]
+        settled_guards[id(action)] = (alone, [condition for condition in guard if condition not in alone])
+        reading[id(action)] = [name for name in names if name in read]
+        tested[id(action)] = (guard, later)
+    opened: dict[tuple, list[dict[str, str]]] = {}
+    enabled: dict[tuple, tuple[list[dict[str, str]], dict[str, str], list[str]]] = {}
+
+    def enable(action: Action, assignment: dict[str, str]) -> tuple[list[dict[str, str]], dict[str, str], list[str]]:
+        """Returns the enum combinations that enable an action in a configuration, its changes, and the counters that overflow."""
+        key = (id(action), *(assignment[name] for name in reading[id(action)]))
+        if key in enabled:
+            return enabled[key]
+        guard, later = tested[id(action)]
+        # The guard reads fewer values than the changes and the conditions after them, so its result repeats across more configurations.
+        guarded = (id(action), *(assignment[name] for name in guarded_by[id(action)]))
+        if guarded not in opened:
+            # A condition that reads only the configuration decides the action once, before any combination is tried.
+            own, mixed_guard = settled_guards[id(action)]
+            if not all(evaluate(condition, assignment, {}, index) for condition in own):
+                opened[guarded] = []
+            else:
+                agreeing = grouped[id(action)].get(tuple(assignment[name] for name in overlaps[id(action)]), [])
+                opened[guarded] = [s for s in agreeing if all(evaluate(c, {**s, **assignment}, {}, index) for c in mixed_guard)]
+        opening = opened[guarded]
+        after, overflowing = action.apply(assignment) if opening else ({}, [])
+        if opening and not overflowing:
+            opening = [
+                scope
+                for scope in opening
+                if all(evaluate(formula, {**scope, **assignment, **after}, {}, index) for formula in later)
+            ]
+        enabled[key] = (opening, after, overflowing)
+        return enabled[key]
+
     while queue:
         config = queue.popleft()
         assignment = system.assignment(config)
@@ -1793,18 +1851,9 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
             transition = action.origin
             if action.machine and transition.source != assignment[action.machine]:
                 continue
-            enabling = [
-                world
-                for world in ({**scope, **assignment} for scope in scopes[id(action)] if agrees(scope, assignment))
-                if all(
-                    evaluate(condition, world, {}, index)
-                    for condition in action.guard
-                    if free_enums(condition, index) <= world.keys()
-                )
-            ]
-            if not enabling:
+            opening, after, overflowing = enable(action, assignment)
+            if not opening:
                 continue
-            after, overflowing = action.apply(assignment)
             for counter in overflowing:
                 key = (counter, transition.line)
                 if key not in reported_overflow and not module.imported(transition.line):
@@ -1822,27 +1871,16 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
             if overflowing:
                 continue
             successor = tuple(after.get(name, value) for name, value in zip(names, config))
-            enabling = [
-                world
-                for world in enabling
-                if all(
-                    evaluate(formula, {**world, **after}, {}, index)
-                    for formula in action.after
-                    if free_enums(formula, index) <= world.keys()
-                )
-            ]
-            if not enabling:
-                continue
             behind.setdefault(successor, []).append(config)
             system.ahead.setdefault(config, []).append((action.label, successor))
             read = set(action.free) | set(module.choices)
-            chosen = tuple(sorted((name, value) for name, value in enabling[0].items() if name in read))
+            chosen = tuple(sorted((name, value) for name, value in {**opening[0], **assignment}.items() if name in read))
             system.moves.setdefault(config, []).append(Move(positions[id(action)], successor, chosen))
             for position, (invariant, formula, enums) in enumerate(mixed):
                 if position in broken:
                     continue
-                for world in enabling:
-                    result = {**world, **after}
+                for scope in opening:
+                    result = {**scope, **assignment, **after}
                     if enums <= result.keys() and not evaluate(formula, result, {}, index):
                         broken.add(position)
                         path = action.label if seen[config] is None else f"{describe_path(config)} -> {action.label}"
