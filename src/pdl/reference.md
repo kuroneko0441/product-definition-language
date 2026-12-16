@@ -77,8 +77,9 @@ An imported machine keeps the states, events, clauses, counters, and display tex
 - The checks of a module include an imported machine when a formula, a run, or a `fair` statement of the module names the machine or one of its counters, or when the guard of another included imported machine or an included imported `assume` reads it. They include an imported machine or an imported event without a machine whose clause changes an included imported machine or a `var` field that the module or an included imported machine reads, because it changes what the module reads, and an imported event without a machine that a run names. They also include the imported constants that these read. The checks leave out every other imported machine, event, and constant, including a machine that only a computed value names as a source.
 - An included imported machine constrains the reachable states, so an invariant, a property, an unreachable state, or a trap of the importing module is checked against what the imported machine does. The findings about the imported machine itself, such as an unhandled event, an unreachable state, or an overflow of its counter, belong to the module that declares it.
 - The checks count once the imported states that give the module the same values and step into states that it cannot tell apart either, so an imported machine that only a guard of another imported machine reads adds only the states that change what the module reads. A finding shows the values that the module does not read from one of the imported states that it stands for. An imported machine whose guard reads a define of the module keeps every state, and so does every imported machine of a module whose `fair` statement names an imported machine.
-- When the states that the checks count this way pass the limit, the checks count again with three more groupings:
-  - Imported states that give every comparison of the module the same result, and that reach the same such states through imported events that change none of these results, count once. Imported states that can repeat such events forever stay apart from those that cannot, so an `eventually` keeps its result.
+- When the states that the checks count this way pass the limit, the checks count again with four more groupings:
+  - Imported states that give every comparison of the module the same result, and that reach the same such states through imported events that change none of these results, count once. Imported states that can repeat such events forever stay apart from those that cannot, so an `eventually` keeps its result. An imported state from which such events lead to an imported event that a reaction answers takes the reaction too.
+  - Imported machines with too many states together are grouped in parts. The lower part holds the machines whose events read no other machine of the group, such as the memberships that the trading parties read, and each instance of the rest, such as each trading party, is grouped apart under every result of the comparisons that it reads of the lower part. An event that changes several instances, such as an event that ends every picked trading party, takes effect only when the conditions of every instance hold, so each instance is grouped by the conditions that read it alone. The groups of the parts then combine.
   - A path of a finding or a scenario includes the imported events that a counted state takes first, so every event of the path can happen in order.
   - Fixed values that no statement names alone, and that belong to the same enums and the same listed sets of `in`, stand for each other, so the checks start from one combination of each set of combinations that swapping them relates. A finding then shows the combination that the checks started from.
 - The `assume` statements of an imported file apply to the checks of the importing module once they include a machine of that file, and their own findings belong to that file. When the assumptions of several imported files cannot hold together, the importing module reports a `CONTRADICTION` at its first `import` and checks without the imported assumptions. The invariants and properties of the imported file stay with that file.
@@ -306,7 +307,7 @@ A reaction follows these rules:
 - Each clause whose guard holds adds its changes, and the changes follow the rules of the changes of an event without a machine. Two changes of the step that set one variable to different values are a `CONTRADICTION` at the line of the reaction.
 - A change sets a machine or a `var` field of the module. A change of an imported machine is `UNDEFINED`, because the machine is read-only.
 - The `text` block attaches a rationale and a source to a clause as `<Machine>.<Event>.<tag>` or `<Event>.<tag>`.
-- `import` carries a reaction like a machine, so a module that imports the module with the reaction takes the same step.
+- `import` carries a reaction like a machine, so a module that imports the module with the reaction takes the same step. The grouping of imported states treats such a reaction as a reaction of the module, so the machines that it changes stay apart from the machines of the event that it answers.
 
 ### Applied events
 
@@ -551,6 +552,8 @@ The entries mean:
 - `mixed` labels the extra value of a derivation.
 
 An entry can name a definition that the module imports. An entry that names nothing in the module is a syntax error, and so is an entry that gives a name a label or a rationale that the name cannot hold or gives one attribute twice.
+
+The Korean document names a field that a change sets through an event input or a quantified variable by the labels of the path, such as `고른 거래 조회의 거래 가능 여부 = 보유중` for `l.badge' = Held`, and writes `none` as `없음`. A name without a label keeps its identifier.
 
 ## Layers
 

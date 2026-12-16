@@ -3,7 +3,7 @@
 from copy import copy
 from typing import assert_never
 
-from .ground import chosen_variable
+from .ground import NONE, chosen_variable
 from .model import And, Atom, Can, Count, Eventually, Exists, ForAll, Formula, Implies, InSet, Module, Not, Or, Parameter, Rule, is_number
 
 HANGUL_FIRST = 0xAC00
@@ -14,6 +14,8 @@ DIGITS_WITH_FINAL_CONSONANT = set("013678")
 # Capital letters whose Korean reading ends in a consonant: 엘, 엠, 엔, 알.
 LETTERS_WITH_FINAL_CONSONANT = set("LMNR")
 CLOSING_MARKS = " '\"`"
+# The Korean wording of none, which a comparison leaves unquoted so that it reads apart from a quoted value of an enum labeled the same.
+NO_VALUE = "없음"
 
 
 class Names:
@@ -138,6 +140,8 @@ class Names:
     def value(self, variable: str, value: str) -> str:
         if value in self.chosen:
             return self.chosen[value]
+        if value == NONE and self.korean:
+            return NO_VALUE
         if value == "this" and "this" in self.bound:
             return f"이 {self.show(self.bound['this'])}"
         if self.refers(value):
@@ -228,7 +232,7 @@ def formula_text(formula: Formula, parent: int = 0) -> str:
 def operand(names: Names, left: str, right: str) -> str:
     """Names the right side of a comparison, quoting a value of an enum and leaving an instance, a number, or a constant bare."""
     shown = names.value(left, right)
-    if is_number(right) or right in names.constants or right == "this" or names.refers(right):
+    if is_number(right) or right in names.constants or right in ("this", NONE) or names.refers(right):
         return shown
     return f"'{shown}'"
 
@@ -296,6 +300,8 @@ def required_value(inner: Atom | InSet, negated: bool, names: Names) -> str:
     value = operand(names, inner.left, inner.right)
     if not names.korean:
         return f"{SYMBOLS.get(inner.operator, inner.operator)} {value}"
+    if inner.right == NONE and inner.operator in ("=", "!="):
+        return NO_VALUE if inner.operator == "=" else "있음"
     quoted = value.startswith("'")
     if inner.operator == "=":
         return value if quoted else f"{attach(value, '과', '와')} 같음"
@@ -325,6 +331,10 @@ def korean_phrase(condition: Formula, names: Names, last: bool) -> str:
         if negated:
             return f"{subject} {attach(options, '이', '가')}" + (" 아닐 때" if last else " 아니고")
         return f"{subject} {options}" + ("일 때" if last else "이고")
+    if isinstance(condition, Atom) and condition.right == NONE and condition.operator in ("=", "!="):
+        subject = attach(names.show(condition.left), "이", "가")
+        held = "없" if condition.operator == "=" else "있"
+        return f"{subject} {held}" + ("을 때" if last else "고")
     if isinstance(condition, Atom) and (condition.operator in ("=", "!=") or "." not in condition.right):
         subject = attach(names.show(condition.left), "이", "가")
         shown = operand(names, condition.left, condition.right)

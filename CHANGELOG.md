@@ -2,6 +2,20 @@
 
 This file records the notable changes of each release of the product definition language (PDL) compiler. Each release is tagged `v<version>` in the Git repository.
 
+## 0.16.0 - 2026-12-16
+
+This release changes the following behavior:
+
+- When a group of imported machines has too many states to enumerate, the second grouping splits it into a lower part, whose events read no other machine of the group, and one unit for each instance of the rest. An event that changes several instances counts as a joint step of their units. A module that imports trading parties that read the memberships of a deeper file, such as a module with two trading parties and an event that ends every picked one, no longer needs a `scope` of 1 for the memberships to avoid `TOO_LARGE`.
+- A reaction declared in an imported file keeps the event that it answers apart in the grouping of imported states, as a reaction of the module does. A module that imports a module with a reaction no longer reports `TOO_LARGE` when that module alone stays within the limit.
+- The Korean document names a field that a change sets through an event input or a quantified variable by its labels, such as `고른 거래 조회의 거래 가능 여부 = 보유중` instead of `l.badge = Held`, and the value of the change by its label.
+- The Korean document and narrative write `none` as `없음`, and a condition reads `x = none` as `x가 없을 때`.
+- A computed value names an imported machine of its sources by its label when no rule of the module reads the machine, and the draft names an unknown of a finding by its label.
+
+This release fixes the following problem:
+
+- When the states pass the limit, an imported state that the grouping stands for with another state no longer loses an imported event that a reaction answers, so a module with a reaction reaches the states that the reaction leads to. A `reachable` property of such a module failed before when the state from which the event happens was not read by the module.
+
 ## 0.15.0 - 2026-12-16
 
 This release adds the following features:

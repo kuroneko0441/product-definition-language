@@ -22,6 +22,7 @@ from pdl.checks import (
     check_system,
     compile_text,
     entering,
+    evaluate,
     first_of_swaps,
     interchangeable,
     kind_level,
@@ -32,6 +33,8 @@ from pdl.checks import (
     without_unread_imports,
 )
 from pdl.cli import check_consistency, main
+from pdl import composite
+from pdl.composite import split_conditions
 from pdl.ground import expand
 from pdl.model import TIME_ACTOR
 from pdl.narrate import Teller, narrate, narrate_refusal
@@ -4720,7 +4723,7 @@ class ParameterTest(unittest.TestCase):
         korean = render(module, check(module))
         self.assertIn("- 사건 '원인 기록'의 입력: 원인(없음 포함)\n", korean)
         self.assertIn("- '열림' 상태에서 고른 원인이 '흐림'일 때 '원인 기록'이 일어나면 '열림' 상태가 된다. (주체: 정답 편집 권한을 가진 계정) (값 변경: 원인 = 고른 원인)\n", korean)
-        self.assertIn("- '열림' 상태에서 고른 원인이 '흐림'이 아닐 때 '원인 기록'이 일어나면 '열림' 상태가 된다. (주체: 정답 편집 권한을 가진 계정) (값 변경: 원인 = none)\n", korean)
+        self.assertIn("- '열림' 상태에서 고른 원인이 '흐림'이 아닐 때 '원인 기록'이 일어나면 '열림' 상태가 된다. (주체: 정답 편집 권한을 가진 계정) (값 변경: 원인 = 없음)\n", korean)
         english = render(module, check(module), "en")
         self.assertIn("- Input of RecordCause: Cause (or none)\n", english)
         self.assertIn("- In Open when the chosen Cause is Blur, RecordCause moves to Open. (actor: anyone holding EditGroundTruth) (sets: Cause = the chosen Cause)\n", english)
@@ -4734,6 +4737,25 @@ class ParameterTest(unittest.TestCase):
         self.assertIn("### Mark\n\n- Input of Mark: Cause\n- When the chosen Cause is one of Blur, Glare, Mark changes OcrReportPhoto1.cause = the chosen Cause.", english)
         run = parse_module(CAUSES + CAUSES_TEXT + "run r: Report = Open -> RecordCause(Glare), Close -> Report = Closed\n")
         self.assertIn("- 사건 순서: 원인 기록(반사), 닫기\n", render(run, check(run)))
+
+    def test_the_document_names_a_field_that_an_event_input_changes_by_its_labels(self):
+        marking = BARE + "event Mark(p in OcrReportPhoto, c in Cause) @EditGroundTruth {\n"
+        marking += "    p.cause = none & c != Crop => p.cause' = c\n    p.cause = none & c = Crop => p.cause' = Blur\n    p.cause != none => reject\n}\n"
+        module = parse_module(marking + CAUSES_TEXT.replace('    Report.RecordCause "원인 기록"\n', '    Mark "표시"\n'))
+        korean = render(module, check(module))
+        self.assertIn("- 고른 사진의 원인이 없고 고른 원인이 '잘림'이 아닐 때 다음을 변경한다: 고른 사진의 원인 = 고른 원인.", korean)
+        self.assertIn("- 고른 사진의 원인이 없고 고른 원인이 '잘림'일 때 다음을 변경한다: 고른 사진의 원인 = 흐림.", korean)
+        self.assertIn("- 고른 사진의 원인이 있을 때 받아들이지 않는다.", korean)
+        english = render(module, check(module), "en")
+        self.assertIn("Mark changes p.cause = the chosen Cause.", english)
+
+    def test_the_draft_names_an_unknown_by_its_label(self):
+        text = CAUSES + 'unknown value crop_rule { label "잘림 처리" source "회의록" open yes }\n'
+        text = text.replace("Report = Open => this.cause' = c", "Report = Open => this.cause' = c assuming crop_rule")
+        module = parse_module(text + CAUSES_TEXT)
+        findings = check(module)
+        self.assertIn("- UNKNOWN_VALUE: unknown 잘림 처리 has no provisional decision\n", render(module, findings, draft=True))
+        self.assertIn("- UNKNOWN_VALUE: unknown crop_rule has no provisional decision\n", render(module, findings, "en", draft=True))
 
     def test_the_module_is_written_back(self):
         runs = (
@@ -6000,7 +6022,154 @@ class ImportedReductionTest(unittest.TestCase):
         self.assertEqual([(f.kind, f.message) for f in reduced], [(f.kind, f.message) for f in plain])
         self.assertIn("UNREACHABLE", [f.kind for f in reduced])
 
+    def test_a_group_too_large_to_enumerate_is_grouped_by_its_lower_layer_and_each_party(self):
+        (self.root / "parties.pdl").write_text(SWEEP_PARTIES, encoding="utf-8")
+        failing = SWEEPING + "prop never_both_swept: always !(all p in Party: p.Deal = Swept) | Alarm = Off\n"
+        for text in (SWEEPING, failing):
+            module = parse_module(text, self.root / "main.pdl")
+            with mock.patch("pdl.checks.imported_reduction", return_value=None):
+                plain = [(f.kind, f.message) for f in unraced(check(module))]
+                full = analyze(module).system
+            # The member, the note, and two deals take 240 values together, and their classes combine to 48 nodes.
+            with mock.patch("pdl.checks.SYSTEM_LIMIT", 100):
+                reduced = [(f.kind, f.message) for f in unraced(check(module))]
+                system = analyze(module).system
+                with mock.patch("pdl.checks.composite_classes", return_value=None):
+                    self.assertIn("TOO_LARGE", [f.kind for f in check(module)])
+            assert system is not None and full is not None
+            self.assertEqual(reduced, plain)
+            self.assertEqual((len(system.seen), len(full.seen)), (64, 480))
+        self.assertEqual(plain[0][0], "ASSERTION_FAILED")
+        self.assertIn("Sweep", plain[0][1])
 
+    def test_the_lower_layer_holds_the_lowest_machines_below_the_parties(self):
+        (self.root / "parties.pdl").write_text(SWEEP_PARTIES, encoding="utf-8")
+        (self.root / "lamps.pdl").write_text(LAMPS, encoding="utf-8")
+        module = parse_module(LIT, self.root / "main.pdl")
+        with mock.patch("pdl.checks.imported_reduction", return_value=None):
+            plain = [(f.kind, f.message) for f in unraced(check(module))]
+        # The lamp reads both deals, which read the member, so the member and the note form the lower layer of 15 values.
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 60):
+            self.assertEqual([(f.kind, f.message) for f in unraced(check(module))], plain)
+            system = analyze(module).system
+            assert system is not None
+            self.assertEqual(len(system.seen), 16)
+            # The member, the note, and the deals take 240 values, which pass the limit as one lower layer.
+            widest = composite.lower_layers
+            with mock.patch("pdl.composite.lower_layers", side_effect=lambda *arguments: widest(*arguments)[-1:]):
+                self.assertIn("TOO_LARGE", [f.kind for f in check(module)])
+
+    def test_the_conditions_of_a_step_split_where_they_share_no_chosen_value(self):
+        def check_formula(formula, assignment):
+            return evaluate(formula, assignment, {}, Index(parse_module("module m\n")))
+
+        first = Atom("Party1.picked", "=", "Yes")
+        second = Atom("Party2.picked", "=", "Yes")
+        every = [{"Party1.picked": a, "Party2.picked": b} for a in ("Yes", "No") for b in ("Yes", "No")]
+        pieces = split_conditions([And([first, Atom("Party1.Deal", "=", "Open")]), second], [], every, {"Party1.Deal"}, check_formula)
+        assert pieces is not None
+        self.assertEqual([piece.names for piece in pieces], [frozenset(), frozenset({"Party1.Deal"}), frozenset()])
+        self.assertTrue(pieces[0].holds({}, {}))
+        self.assertTrue(pieces[1].holds({"Party1.Deal": "Open"}, {}))
+        self.assertFalse(pieces[1].holds({"Party1.Deal": "Idle"}, {}))
+        # A fact that ties the two choices leaves one piece, because each piece cannot choose on its own.
+        tied = [combination for combination in every if combination["Party1.picked"] != combination["Party2.picked"]]
+        joined = split_conditions([first, second], [], tied, set(), check_formula)
+        assert joined is not None
+        self.assertEqual(len(joined), 1)
+        self.assertFalse(joined[0].holds({}, {}))
+        self.assertIsNone(split_conditions([first], [], [], set(), check_formula))
+
+
+SWEEP_PARTIES = """module parties
+actor Keeper
+Member : {Normal, Suspended, Withdrawn} init Normal final {Withdrawn}
+Member.Suspend @Keeper {
+    Member = Normal & Note = Fifth => Member' = Suspended
+    else reject
+}
+Member.Resume @Keeper {
+    Member = Suspended => Member' = Normal
+    else reject
+}
+Member.Withdraw @Keeper {
+    Member in {Normal, Suspended} => Member' = Withdrawn
+    else reject
+}
+Note : {First, Second, Third, Fourth, Fifth} init First cyclic
+Note.Turn @Keeper {
+    Note = First & Member != Withdrawn => Note' = Second
+    Note = Second & Member != Withdrawn => Note' = Third
+    Note = Third & Member != Withdrawn => Note' = Fourth
+    Note = Fourth & Member != Withdrawn => Note' = Fifth
+    Note = Fifth & Member != Withdrawn => Note' = First
+    else reject
+}
+Party key (id) {
+    id: Text
+}
+scope Party 2
+Deal of Party : {Idle, Open, Closed, Swept} init Idle cyclic
+Deal.Open @Keeper {
+    Deal = Idle & Member != Withdrawn => Deal' = Open
+    else reject
+}
+Deal.Close @Keeper {
+    Deal = Open => Deal' = Closed
+    else reject
+}
+Deal.Reset @Keeper {
+    Deal in {Closed, Swept} & Member = Normal => Deal' = Idle
+    else reject
+}
+event Sweep @Keeper {
+    (all p in Party: p.Deal = Open) => (all p in Party: p.Deal' = Swept)
+    else reject
+}
+"""
+SWEEPING = """module main
+import "parties.pdl"
+actor Guard
+Alarm : {Off, On} init Off cyclic
+Alarm.Ring @Guard {
+    Alarm = Off & (some p in Party: p.Deal = Swept) => Alarm' = On
+    else reject
+}
+Alarm.Stop @Guard {
+    Alarm = On => Alarm' = Off
+    else reject
+}
+prop rings: reachable Alarm = On
+prop calm: always Alarm = On => can Alarm = Off
+"""
+LAMPS = """module lamps
+import "parties.pdl"
+actor Lighter
+Lamp : {Dark, Lit} init Dark cyclic
+Lamp.Light @Lighter {
+    Lamp = Dark & (some p in Party: p.Deal = Swept) => Lamp' = Lit
+    else reject
+}
+Lamp.Dim @Lighter {
+    Lamp = Lit => Lamp' = Dark
+    else reject
+}
+"""
+LIT = """module main
+import "lamps.pdl"
+actor Guard
+Alarm : {Off, On} init Off cyclic
+Alarm.Ring @Guard {
+    Alarm = Off & Lamp = Lit => Alarm' = On
+    else reject
+}
+Alarm.Stop @Guard {
+    Alarm = On => Alarm' = Off
+    else reject
+}
+prop rings: reachable Alarm = On
+prop calm: always Alarm = On => can Alarm = Off
+"""
 BADGED = ALARMED + """Badge : {Clear, Flagged} init Clear cyclic
 Badge.Reset @Guard {
     Badge = Flagged => Badge' = Clear
@@ -6140,6 +6309,42 @@ class CompositionTest(unittest.TestCase):
         # The gate locks only in the step that stops the alarm, through the event that the applied event applies.
         self.assertNotIn("ASSERTION_FAILED", [kind for kind, _ in self.kinds(text, middle)])
         self.assertIn("ASSERTION_FAILED", [kind for kind, _ in self.kinds(text.replace(" & Shut", ""), middle)])
+
+    def test_a_hidden_value_from_which_a_reacted_event_happens_keeps_the_reaction(self):
+        suspended = MEMBERS.replace("Member in {Normal, Suspended} => Member' = Withdrawn", "Member = Suspended => Member' = Withdrawn")
+        text = ALARMED + "Badge : {Clear, Flagged} init Clear cyclic\nBadge.Reset @Guard {\n    Badge = Flagged => Badge' = Clear\n    else reject\n}\n"
+        text += "on Member.Withdraw {\n    => Badge' = Flagged\n}\nprop flagged: reachable Badge = Flagged & Alarm = On\n"
+        module = self.parse(text, suspended)
+        with mock.patch("pdl.checks.imported_reduction", return_value=None):
+            plain = [(f.kind, f.message) for f in unraced(check(module))]
+        # A normal and a suspended member share a class, and only the suspended one withdraws, which flags the badge.
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 12):
+            reduced = [(f.kind, f.message) for f in unraced(check(module))]
+            system = analyze(module).system
+        assert system is not None
+        self.assertEqual(reduced, plain)
+        self.assertEqual(len(system.seen), 12)
+
+    def test_a_reaction_of_an_imported_file_keeps_the_event_that_it_answers_apart(self):
+        (self.root / "badged.pdl").write_text(BADGED.replace("module main", "module badged"), encoding="utf-8")
+        self.parse(BADGED)
+        text = 'module outer\nimport "badged.pdl"\nprop flagged: reachable Badge = Flagged\nprop clears: always Badge = Flagged => can Badge = Clear\n'
+        module = parse_module(text, self.root / "outer.pdl")
+        with mock.patch("pdl.checks.imported_reduction", return_value=None):
+            plain = [(f.kind, f.message) for f in unraced(check(module))]
+        # The badge leaves the group of the member, the gate, and the alarm, which then count once for each class.
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 6):
+            reduced = [(f.kind, f.message) for f in unraced(check(module))]
+            system = analyze(module).system
+        assert system is not None
+        self.assertEqual(reduced, plain)
+        self.assertEqual(len(system.seen), 6)
+
+    def test_a_computed_value_names_an_imported_machine_that_no_rule_reads_by_its_label(self):
+        text = ALARMED.replace("Alarm = Off & Gate = Open", "Alarm = Off")
+        text += 'Post key (id) passive {\n    id: Text\n}\nscope Post 1\nderive Watched of Post : Bool from Gate\ntext {\n    Post "초소"\n    Watched "감시 여부"\n}\n'
+        module = self.parse(text, MEMBERS + 'text {\n    Gate "출입문"\n}\n')
+        self.assertIn("- 감시 여부는 초소의 계산값(Bool)이며 출입문에서 계산한다.\n", render(module, check(module)))
 
     def test_a_module_that_imports_a_reaction_takes_it_too(self):
         (self.root / "badged.pdl").write_text(BADGED.replace("module main", "module badged"), encoding="utf-8")

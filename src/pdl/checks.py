@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import assert_never
 
 from .compose import applied_names, attach_reactions, cause_of, same_file
+from .composite import Composite, Piece, Splitter, composite_classes, split_conditions
+from .graphs import components, refined, stuttered
 from .ground import NONE, chosen_variable, expand, mentions, quantifiers, terms
 from .kernel import Action, Assign, Increase, Update
 from .solver import Block, TransitionSystem, Undecided, conflicting_laws, find_bound_world, find_world
@@ -1746,12 +1748,15 @@ class Reduction:
     """The classes of each independent imported part of a configuration whose values lead to the same values that the module reads."""
 
     # The positions of each imported part with the class of each of its values, empty for a part with too many values.
-    parts: list[tuple[list[int], dict[tuple, int]]]
+    parts: list[tuple[list[int], dict[tuple, int] | Composite]]
     outside: list[int]
     hidden: set[str]
     # The imported events of each part, which a stuttering reduction replaces with the moves of its classes.
     steps: list[list[Action]] = field(default_factory=list)
     stuttering: bool = False
+    # The shadows of each part, which a stuttering reduction takes from every value of a class, and the clauses that take the changes of the reactions over each shadow.
+    shadows: list[list[Action]] = field(default_factory=list)
+    reactions: dict[int, list[Action]] = field(default_factory=dict)
 
     def key(self, config: tuple) -> tuple:
         classes = []
@@ -1839,103 +1844,6 @@ def observation(positions: list[int], names: list[str], formulas: list[Formula],
     return label
 
 
-def refined(nodes: list[tuple], edges: dict[tuple, list[tuple]], labels: dict[tuple, tuple]) -> dict[tuple, int]:
-    """Splits the nodes until two nodes of one class have the same label and steps into the same classes."""
-    classes: dict[tuple, int] = {}
-    numbers: dict[tuple, int] = {}
-    for node in nodes:
-        classes[node] = numbers.setdefault(labels[node], len(numbers))
-    count = len(numbers)
-    while True:
-        numbers = {}
-        following = {}
-        for node in nodes:
-            signature = (classes[node], frozenset(classes[target] for target in edges[node]))
-            following[node] = numbers.setdefault(signature, len(numbers))
-        if len(numbers) == count:
-            return following
-        classes, count = following, len(numbers)
-
-
-def components(nodes: Iterable[tuple], following: Callable[[tuple], Iterable[tuple]]) -> list[list[tuple]]:
-    """Returns the strongly connected components of a graph, each after the components that it reaches."""
-    order: dict[tuple, int] = {}
-    low: dict[tuple, int] = {}
-    stack: list[tuple] = []
-    waiting: set[tuple] = set()
-    result: list[list[tuple]] = []
-
-    def enter(node: tuple) -> tuple[tuple, Iterator[tuple]]:
-        order[node] = low[node] = len(order)
-        stack.append(node)
-        waiting.add(node)
-        return node, iter(following(node))
-
-    # Tarjan's algorithm with its own stack, because a path of configurations can be longer than the recursion limit.
-    for root in nodes:
-        if root in order:
-            continue
-        work = [enter(root)]
-        while work:
-            node, targets = work[-1]
-            unvisited = None
-            for target in targets:
-                if target not in order:
-                    unvisited = target
-                    break
-                if target in waiting:
-                    low[node] = min(low[node], order[target])
-            if unvisited is not None:
-                work.append(enter(unvisited))
-                continue
-            work.pop()
-            if work:
-                low[work[-1][0]] = min(low[work[-1][0]], low[node])
-            if low[node] == order[node]:
-                component = [stack.pop()]
-                while component[-1] != node:
-                    component.append(stack.pop())
-                waiting.difference_update(component)
-                result.append(component)
-    return result
-
-
-def stuttered(nodes: list[tuple], edges: dict[tuple, list[tuple]], labels: dict[tuple, tuple]) -> tuple[dict[tuple, int], set[tuple]]:
-    """Splits the nodes into the classes of divergence-preserving branching bisimulation, and returns the nodes that can stay in their class forever.
-
-    Two nodes of one class have the same label, reach the same other classes through steps that stay in their class, and can both stay in it forever or neither can.
-    """
-    numbers: dict[tuple, int] = {}
-    classes = {node: numbers.setdefault(labels[node], len(numbers)) for node in nodes}
-    count = len(numbers)
-    while True:
-        leaving: dict[tuple, frozenset[int]] = {}
-        diverging: set[tuple] = set()
-        inert = {node: [target for target in edges[node] if classes[target] == classes[node]] for node in nodes}
-        for component in components(nodes, inert.__getitem__):
-            members = set(component)
-            exits: set[int] = set()
-            endless = len(component) > 1
-            for node in component:
-                for target in edges[node]:
-                    if classes[target] != classes[node]:
-                        exits.add(classes[target])
-                    elif target not in members:
-                        exits |= leaving[target]
-                        endless = endless or target in diverging
-                    elif target == node:
-                        endless = True
-            for node in component:
-                leaving[node] = frozenset(exits)
-            if endless:
-                diverging |= members
-        numbers = {}
-        following = {node: numbers.setdefault((classes[node], node in diverging, leaving[node]), len(numbers)) for node in nodes}
-        if len(numbers) == count:
-            return following, diverging
-        classes, count = following, len(numbers)
-
-
 def split_actions(
     module: Module, actions: list[Action], shadows: list[Action], touched: Callable[[Action], set[str]]
 ) -> tuple[list[Action], list[Action], list[Action], list[Action]]:
@@ -1953,7 +1861,8 @@ def split_actions(
 
     def reacting(action: Action) -> bool:
         transition = action.origin
-        return module.imported(transition.line) and any(not module.imported(line) for line in transition.reacted)
+        # A reaction of an imported file to an event of a file that it imports stays apart from that event as a reaction of the module does.
+        return module.imported(transition.line) and any(not same_file(module, transition.line, line) for line in transition.reacted)
 
     def added(action: Action) -> set[str]:
         """Returns the values that only the reactions of an action change."""
@@ -1985,6 +1894,13 @@ def split_actions(
     return outer, inner, coupled, shadowing
 
 
+def casts(shadow: Action, action: Action) -> bool:
+    """Tells whether an action that takes the changes of a reaction is a step of the clause that a shadow stands for."""
+    if shadow.origin.line != action.origin.line or shadow.machine != action.machine or shadow.origin.source != action.origin.source:
+        return False
+    return all(formula in action.guard for formula in shadow.guard)
+
+
 def reaction_effects(coupled: list[Action], shadows: list[Action]) -> dict[int, tuple]:
     """Returns for each shadow what the actions that take the changes of reactions over it add, which tells its steps apart from others.
 
@@ -1993,9 +1909,7 @@ def reaction_effects(coupled: list[Action], shadows: list[Action]) -> dict[int, 
     effects: dict[int, set[tuple]] = {id(shadow): set() for shadow in shadows}
     for action in coupled:
         for shadow in shadows:
-            if shadow.origin.line != action.origin.line or shadow.machine != action.machine or shadow.origin.source != action.origin.source:
-                continue
-            if not all(formula in action.guard for formula in shadow.guard):
+            if not casts(shadow, action):
                 continue
             added = tuple(sorted(repr(formula) for formula in (*action.guard, *action.after, *action.facts) if formula not in shadow.guard))
             updates = tuple(sorted(repr(item) for item in action.updates if item not in shadow.updates))
@@ -2015,6 +1929,7 @@ def imported_reduction(
     stuttering: bool = False,
     formulas: Callable[[Action], list[Formula]] | None = None,
     shadows: list[Action] | None = None,
+    splitter: Splitter | None = None,
 ) -> Reduction | None:
     """Groups the imported parts of the configurations whose futures the module cannot tell apart, or returns None when it cannot.
 
@@ -2068,20 +1983,27 @@ def imported_reduction(
     shown = {position for position, name in enumerate(names) if name in observed}
     fixed = {position for position, name in enumerate(names) if name in rigid}
     stepping = []
+    casting: list[list[Action]] = []
     for positions in groups.values():
         steps = [action for action in inner if touched(action) & {names[position] for position in positions}]
+        classes: dict[tuple, int] | Composite
         if stuttering:
             label = observation(positions, names, reading, read_here)
             classes = stuttering_classes(positions, starts, steps, label, fixed, successors, labeled)
         else:
             classes = part_classes(positions, starts, steps, shown, successors, labeled)
+        if not classes and stuttering and splitter is not None:
+            # A group with too many values can still split into a lower layer and units that are grouped apart.
+            classes = composite_classes(positions, names, starts, steps, shown, touched, splitter, successors, labeled, SYSTEM_LIMIT) or {}
         parts.append((positions, classes))
         # A shadow only tells the classes apart, and the clause that takes the changes of the reaction makes the actual step.
         stepping.append([action for action in steps if id(action) not in labeled and action in inner_steps] if classes else [])
-    if all(len(set(classes.values())) == len(classes) for _, classes in parts):
+        casting.append([action for action in steps if id(action) in labeled] if classes else [])
+    if not any(isinstance(classes, Composite) or len(set(classes.values())) < len(classes) for _, classes in parts):
         return None
     outside = [position for position, name in enumerate(names) if name not in inside]
-    return Reduction(parts, outside, inside - observed, stepping, stuttering)
+    reactions = {id(shadow): [action for action in reacting if casts(shadow, action)] for shadow in shadowing}
+    return Reduction(parts, outside, inside - observed, stepping, stuttering, casting, reactions)
 
 
 def part_classes(
@@ -2662,10 +2584,13 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
             if (number, part) in exits_of:
                 return exits_of[(number, part)]
             places, classes = stuttering.parts[number]
+            if isinstance(classes, Composite):
+                exits_of[(number, part)] = classes.exits(part)
+                return exits_of[(number, part)]
             home = classes[part]
             parents: dict[tuple, tuple[tuple, Action] | None] = {part: None}
             inert: dict[tuple, list[tuple[Action, tuple]]] = {}
-            leaving: dict[int, tuple[tuple, Action, tuple]] = {}
+            leaving: dict[object, tuple[tuple, Action, tuple]] = {}
             queue = deque([part])
             while queue:
                 current = queue.popleft()
@@ -2673,8 +2598,12 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
                 for position, value in zip(places, current):
                     config[position] = value
                 inert[current] = []
-                for action, successor in successors(tuple(config), stuttering.steps[number]):
+                for action, successor in successors(tuple(config), [*stuttering.steps[number], *stuttering.shadows[number]]):
                     target = tuple(successor[position] for position in places)
+                    if id(action) in stuttering.reactions:
+                        # A value of the class that a hidden step reaches can take an imported event that a reaction answers.
+                        leaving.setdefault((PASSING, id(action), classes[target]), (current, action, target))
+                        continue
                     if classes[target] != home:
                         leaving.setdefault(classes[target], (current, action, target))
                         continue
@@ -2808,8 +2737,10 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
                             changed[position] = value
                         source = tuple(changed)
                         before.append(Move(positions[id(step)], source, chosen_of(step, opening, stepping)))
-                    if not follow(config, action, source, before, queue):
-                        return False
+                    # A shadow stands for the clauses that take the changes of the reactions, which make the actual steps.
+                    for taken in stuttering.reactions.get(id(action), [action]):
+                        if not follow(config, taken, source, before, queue):
+                            return False
         return True
 
     def restart(chosen: list[tuple]) -> None:
@@ -2825,15 +2756,36 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
         reported_overflow.clear()
         findings[explored:] = [finding for finding in findings[explored:] if id(finding) in unsure]
 
+    split: dict[int, list[Piece] | None] = {}
+    positioned = set(names)
+
+    def check(formula: Formula, assignment: dict[str, str]) -> bool:
+        return evaluate(formula, assignment, {}, index)
+
+    def pieces(action: Action) -> list[Piece] | None:
+        """Splits the conditions of an action whose combinations are enumerated into pieces that hold apart."""
+        if id(action) not in split:
+            guard, later = tested[id(action)]
+            whole = id(action) in solved_actions
+            found = None if whole else split_conditions([*guard, *joint_facts[id(action)]], later, scopes[id(action)], positioned, check)
+            split[id(action)] = found
+        return split[id(action)]
+
+    splitter = Splitter(pieces, check)
+
     observed_mixed = [enums for _, _, enums in mixed]
-    reduction = imported_reduction(module, names, rigid, actions, starts, observed_mixed, successors, reads, shadows=shadows) if seen else None
+    reduction = (
+        imported_reduction(module, names, rigid, actions, starts, observed_mixed, successors, reads, shadows=shadows, splitter=splitter)
+        if seen
+        else None
+    )
     if not explore(reduction):
         # Fixed values that no statement names stand for each other, so one start of the starts that swapping them relates is enough.
         swaps = interchangeable(module, index) if rigid else {}
         chosen = [start for start in starts if first_of_swaps(start[len(start) - len(rigid) :], swaps)]
         # Imported events that change no value the module reads can still tell apart the classes of the first grouping.
         stuttering = (
-            imported_reduction(module, names, rigid, actions, chosen, observed_mixed, successors, reads, True, conditions, shadows)
+            imported_reduction(module, names, rigid, actions, chosen, observed_mixed, successors, reads, True, conditions, shadows, splitter)
             if chosen
             else None
         )
