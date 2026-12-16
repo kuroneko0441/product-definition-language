@@ -173,6 +173,9 @@ def collect(path: Path, module: Module) -> dict[str, Entry]:
         add(machine.name, machine.line, "machine", signature, machine.label)
     for request in module.requests:
         add(request.name, request.line, "event", (), request.label)
+    for binding in module.bindings:
+        # A define shares its target with the enum or the field that it binds, so its entry takes a name of its own.
+        add(f"define {binding.target}", binding.line, "define", ())
     for unknown in module.unknowns:
         signature = (
             unknown.policy,
@@ -220,6 +223,8 @@ def difference(category: str, left: tuple, right: tuple) -> str:
         parts.append("a product definition defines a screen once")
     elif category == "event":
         parts.append("a product definition defines an event once")
+    elif category == "define":
+        parts.append("a product definition defines a variable once")
     elif left != right:
         parts.append("the definitions differ")
     return "; ".join(parts)
@@ -313,13 +318,14 @@ def compare(modules: list[tuple[Path, Module]], designs: list[tuple[Path, Design
                     )
                 )
                 continue
-            # A module that imports an event without a machine sees the definition of the file that declares it.
-            shared = entry.category == "event" and first.path.resolve() == entry.path.resolve()
+            # A module that imports an event without a machine or a define sees the definition of the file that declares it.
+            shared = entry.category in ("event", "define") and first.path.resolve() == entry.path.resolve()
             if not shared and difference(first.category, first.signature, entry.signature):
+                named = name if entry.category == "define" else f"{first.category} {name}"
                 findings.append(
                     ProjectFinding(
                         "INCONSISTENT",
-                        f"{first.category} {name} differs from {where}: {difference(first.category, first.signature, entry.signature)}",
+                        f"{named} differs from {where}: {difference(first.category, first.signature, entry.signature)}",
                         path,
                         entry.line,
                         subject=(name,),

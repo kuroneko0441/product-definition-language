@@ -9,6 +9,7 @@ from typing import assert_never
 from .model import (
     And,
     Atom,
+    Binding,
     Can,
     Change,
     Count,
@@ -390,8 +391,15 @@ class Expander:
             results = following
         return results
 
+    def holds_value(self, variable: str, value: str) -> Formula:
+        # A value that shares its name with a variable stays a value inside a set, because a comparison reads such a name as the variable.
+        return InSet(variable, [value]) if value in self.globals else Atom(variable, "=", value)
+
     def equal(self, left: Leaf, right: Leaf) -> Formula:
         if left.kind == "name" and right.kind == "name":
+            for variable, value in ((left.text, right.text), (right.text, left.text)):
+                if variable in self.globals and value in (self.values_of(variable) or []):
+                    return self.holds_value(variable, value)
             return Atom(left.text, "=", right.text)
         if left.kind != "var" and right.kind == "var" or left.kind == "name":
             left, right = right, left
@@ -403,7 +411,7 @@ class Expander:
         if left.kind == "var":
             if right.text not in left.domain:
                 raise ExpansionError(f"{right.text} is not a value of {left.text}", left.text, right.text)
-            return Atom(left.text, "=", right.text)
+            return self.holds_value(left.text, right.text)
         if right.kind == "name" and right.text in self.globals:
             return Atom(right.text, "=", left.text)
         if left.kind == "const" and right.kind == "name":
@@ -432,9 +440,31 @@ class Expander:
             return Atom(equal.left, "!=", equal.right)
         return Not(equal)
 
+    def read_as_value(self, text: str, leaf: Leaf, other: Leaf) -> Leaf:
+        """Returns the bare name of a machine that a clause reads as its own copy as a value when it is a value of the other side."""
+        if "." in text or leaf.kind != "var":
+            return leaf
+        if other.kind == "var" and other.type != leaf.type:
+            values: list[str] | tuple[str, ...] = other.domain
+        elif other.kind == "name" and other.text in self.globals:
+            values = self.values_of(other.text) or []
+        else:
+            return leaf
+        return Leaf("name", text) if text in values else leaf
+
     def compare(self, formula: Atom, environment: dict[str, Leaf], line: int) -> Formula:
         cases = [
-            conjunction([*left_conditions, *right_conditions, self.relate(formula.operator, left, right)])
+            conjunction(
+                [
+                    *left_conditions,
+                    *right_conditions,
+                    self.relate(
+                        formula.operator,
+                        self.read_as_value(formula.left, left, right),
+                        self.read_as_value(formula.right, right, left),
+                    ),
+                ]
+            )
             for left_conditions, left in self.expand_term(formula.left, environment, line)
             for right_conditions, right in self.expand_term(formula.right, environment, line)
         ]
@@ -830,6 +860,155 @@ class Expander:
         return {THIS: Leaf("const", self.atoms[entity][0], entity)}
 
 
+class Definitions:
+    """Replaces every comparison of a variable that a define binds with the cases of the define."""
+
+    def __init__(self, expander: "Expander", bindings: list[Binding]):
+        self.expander = expander
+        self.raw: dict[str, tuple[Binding, list[tuple[Formula, str]], list[str]]] = {}
+        self.resolved: dict[str, list[tuple[Formula, str]]] = {}
+        self.grounded: list[Binding] = []
+        for binding in bindings:
+            self.ground(binding)
+        for variable, (binding, _, _) in self.raw.items():
+            cases = self.cases(variable, [])
+            if cases is not None:
+                self.grounded.append(Binding(binding.line, variable, cases, binding.otherwise))
+
+    def target(self, binding: Binding) -> tuple[list[tuple[str, dict[str, Leaf]]], list[str]]:
+        """Returns each variable that a define binds with the environment of its cases, and the values of the variables."""
+        expander = self.expander
+        entity, _, name = binding.target.rpartition(".")
+        if not entity:
+            if name not in expander.enums or name in expander.unbound or any(name in machines for machines in expander.bound.values()):
+                raise ExpansionError(f"{name} of define is not an enum variable or a field of an entity", name)
+            return [(name, {})], list(expander.enums[name].values)
+        definition = expander.entities.get(entity)
+        fields = dict(definition.fields) if definition is not None else {}
+        if definition is None or name not in fields:
+            raise ExpansionError(f"{binding.target} of define is not a field of an entity", binding.target)
+        if name in definition.fixed or name in definition.starts:
+            raise ExpansionError(f"{binding.target} is a fixed or var field, which only the events set", binding.target)
+        base = fields[name].removesuffix("?")
+        if base not in expander.enums:
+            raise ExpansionError(f"{binding.target} holds {fields[name]}, which define cannot name a value of", binding.target)
+        values = [*expander.enums[base].values, *([NONE] if fields[name].endswith("?") else [])]
+        atoms = expander.atoms.get(entity, [])
+        return [(expander.variable(atom, name, binding.line).text, {THIS: Leaf("const", atom, entity)}) for atom in atoms], values
+
+    def ground(self, binding: Binding) -> None:
+        expander = self.expander
+        owner = ("define", binding.target)
+        try:
+            variables, values = self.target(binding)
+            for value in [*(value for _, value in binding.cases), binding.otherwise]:
+                if value not in values:
+                    raise ExpansionError(f"{value} is not a value of {binding.target}", binding.target, value)
+        except ExpansionError as error:
+            expander.problems.append(("UNDEFINED", str(error), binding.line, (*owner, *error.subject)))
+            return
+        for variable, environment in variables:
+            if variable in self.raw:
+                continue
+            cases = [(expander.formula(formula, environment, binding.line, owner), value) for formula, value in binding.cases]
+            self.raw[variable] = (binding, cases, values)
+
+    def cases(self, variable: str, stack: list[str]) -> list[tuple[Formula, str]] | None:
+        """Returns the cases of a variable with every define that they read replaced, or None when the defines read each other."""
+        if variable in self.resolved:
+            return self.resolved[variable]
+        binding, cases, _ = self.raw[variable]
+        if variable in stack:
+            problem = ("UNDEFINED", f"define {binding.target} reads itself", binding.line, ("define", binding.target))
+            if problem not in self.expander.problems:
+                self.expander.problems.append(problem)
+            return None
+        replaced = []
+        for formula, value in cases:
+            result = self.replace(formula, [*stack, variable])
+            if result is None:
+                return None
+            replaced.append((result, value))
+        self.resolved[variable] = replaced
+        return replaced
+
+    def holds(self, variable: str, value: str, stack: list[str]) -> Formula | None:
+        cases = self.cases(variable, stack)
+        if cases is None:
+            return None
+        matching = [formula for formula, named in cases if named == value]
+        if self.raw[variable][0].otherwise == value:
+            matching.append(conjunction([Not(formula) for formula, _ in cases]) if cases else truth(True))
+        return Or(matching) if len(matching) != 1 else matching[0]
+
+    def equal(self, variable: str, other: str, stack: list[str]) -> Formula | None:
+        values = self.raw[variable][2]
+        if other in values and other not in self.raw:
+            return self.holds(variable, other, stack)
+        # The other side is a variable too, so the comparison holds when both take one of the values.
+        parts = []
+        for value in values:
+            left = self.holds(variable, value, stack)
+            right = self.replace(Atom(other, "=", value), stack)
+            if left is None or right is None:
+                return None
+            parts.append(And([left, right]))
+        return Or(parts)
+
+    def replace(self, formula: Formula, stack: list[str] | None = None) -> Formula | None:
+        stack = stack or []
+        if isinstance(formula, Atom):
+            if formula.operator not in ("=", "!=") or (formula.left not in self.raw and formula.right not in self.raw):
+                return formula
+            if formula.left in self.raw:
+                equal = self.equal(formula.left, formula.right, stack)
+            else:
+                equal = self.equal(formula.right, formula.left, stack)
+            return equal if equal is None or formula.operator == "=" else Not(equal)
+        if isinstance(formula, InSet):
+            if formula.left not in self.raw:
+                return formula
+            parts = [self.holds(formula.left, value, stack) for value in formula.values]
+            return None if any(part is None for part in parts) else Or([part for part in parts if part is not None])
+        if isinstance(formula, (Not, Can, Eventually)):
+            inner = self.replace(formula.operand, stack)
+            return None if inner is None else type(formula)(inner)
+        if isinstance(formula, (And, Or)):
+            operands = [self.replace(operand, stack) for operand in formula.operands]
+            return None if any(part is None for part in operands) else type(formula)([part for part in operands if part is not None])
+        if isinstance(formula, Implies):
+            premise, conclusion = self.replace(formula.premise, stack), self.replace(formula.conclusion, stack)
+            return None if premise is None or conclusion is None else Implies(premise, conclusion)
+        if isinstance(formula, (ForAll, Exists, Count)):
+            body = self.replace(formula.body, stack)
+            return None if body is None else replace(formula, body=body)
+        assert_never(formula)
+
+    def formula(self, formula: Formula) -> Formula:
+        # A define that reads itself is reported once, and a formula that reads it keeps the variable.
+        replaced = self.replace(formula)
+        return formula if replaced is None else replaced
+
+    def module(self, module: Module) -> Module:
+        if not self.raw:
+            return module
+
+        def conditioned(items: list[Transition] | list[Handling]) -> list:
+            return [replace(item, conditions=[self.formula(condition) for condition in item.conditions]) for item in items]
+
+        return replace(
+            module,
+            machines=[replace(item, transitions=conditioned(item.transitions), handlings=conditioned(item.handlings)) for item in module.machines],
+            requests=[replace(item, transitions=conditioned(item.transitions), handlings=conditioned(item.handlings)) for item in module.requests],
+            rules=[replace(item, conditions=[self.formula(condition) for condition in item.conditions]) for item in module.rules],
+            invariants=[replace(item, formula=self.formula(item.formula)) for item in module.invariants],
+            premises=[replace(item, formula=self.formula(item.formula)) for item in module.premises],
+            assertions=[replace(item, formula=self.formula(item.formula)) for item in module.assertions],
+            scenarios=[replace(item, given=[self.formula(condition) for condition in item.given]) for item in module.scenarios],
+            bindings=self.grounded,
+        )
+
+
 def expand(module: Module) -> tuple[Module, list[Problem]]:
     expander = Expander(module)
     templates = {machine.name: machine for machine in module.machines if machine.entity in expander.atoms}
@@ -847,6 +1026,7 @@ def expand(module: Module) -> tuple[Module, list[Problem]]:
                 given=expander.formulas(scenario.given, environment, scenario.line, (scenario.name,)),
             )
         )
+    definitions = Definitions(expander, module.bindings)
     expanded = replace(
         module,
         machines=expander.module_machines(),
@@ -878,4 +1058,4 @@ def expand(module: Module) -> tuple[Module, list[Problem]]:
     expanded.choices = [
         chosen_variable(owner, event, parameter.name) for (owner, event), read in expander.choices.items() for parameter, _ in read
     ]
-    return expanded, expander.problems
+    return definitions.module(expanded), expander.problems

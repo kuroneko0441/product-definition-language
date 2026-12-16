@@ -249,6 +249,9 @@ class Writer:
             for item in items:
                 lines.append(f"{keyword} {item.name}: {formula_source(item.formula)}{assuming(item.assumes)}")
                 self.text(item.name, why=item.why, source=item.citation)
+        for binding in module.bindings:
+            cases = [f"    {formula_source(formula, PRECEDENCE[Implies] + 1)} => {value}" for formula, value in binding.cases]
+            lines += [f"define {binding.target} {{", *cases, f"    else {binding.otherwise}", "}"]
         for law in module.laws:
             lines.append(
                 f"law {law.identifier}: {term_source(law.left)} {law.operator} {term_source(law.right)}{assuming(law.assumes)}"

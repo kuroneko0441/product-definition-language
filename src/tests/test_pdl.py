@@ -31,7 +31,7 @@ from pdl.ground import expand
 from pdl.model import TIME_ACTOR
 from pdl.narrate import Teller, narrate, narrate_refusal
 from pdl.prose import Names, has_final_consonant
-from pdl.diff import compare_trees
+from pdl.diff import compare_trees, reached
 from pdl.scenarios import generate
 from pdl.project import beside, compare, load
 from pdl.render import contradicts, decision_tables, distinguishing, render, render_design
@@ -5474,6 +5474,404 @@ class NarrativeTest(unittest.TestCase):
         start = next(config for config, parent in analysis.system.seen.items() if parent is None)
         chosen = [dict(move.chosen).get(CAUSE_VARIABLE) for move in analysis.system.moves[start]]
         self.assertEqual(chosen, ["Blur", "Glare", "Crop", "none", None])
+
+
+HELD = """module held
+Hold : {Clear, Unpaid}
+Row key (id) passive {
+    id: Text
+    hold_payment: Hold var init Clear
+}
+scope Row 1
+Unpaid : {No, Yes} init No cyclic
+Unpaid.Mark @Staff {
+    Unpaid = No => Unpaid' = Yes
+    else reject
+}
+Unpaid.Clear @Staff {
+    Unpaid = Yes => Unpaid' = No
+    else reject
+}
+Line of Row : {Open, Held} init Open cyclic
+Line.Hold @Staff {
+    Line = Open => Line' = Held & this.hold_payment' = Unpaid
+    else reject
+}
+Line.Release @Staff {
+    Line = Held & this.hold_payment = Unpaid => Line' = Open & this.hold_payment' = Clear
+    else reject
+}
+actor Staff
+"""
+
+
+class ValueNamedLikeAMachineTest(unittest.TestCase):
+    def findings(self, text: str) -> list[tuple[str, str]]:
+        return [(f.kind, f.message) for f in check(parse_module(text))]
+
+    def test_a_value_of_the_compared_field_wins_over_a_machine_of_the_same_name(self):
+        self.assertEqual(self.findings(HELD), [])
+        reversed_side = HELD.replace("this.hold_payment = Unpaid", "Unpaid = this.hold_payment")
+        self.assertEqual(self.findings(reversed_side), [])
+        excluded = HELD.replace("this.hold_payment = Unpaid", "this.hold_payment != Unpaid")
+        self.assertEqual([kind for kind, _ in self.findings(excluded)], ["TRAP"])
+
+    def test_a_value_of_an_enum_variable_wins_over_a_machine_of_the_same_name(self):
+        text = HELD.replace("hold_payment: Hold var init Clear", "flag: Hold fixed").replace(" & this.hold_payment' = Unpaid", "")
+        text = text.replace("this.hold_payment = Unpaid => Line' = Open & this.hold_payment' = Clear", "Hold = Unpaid => Line' = Open")
+        text += "prop released: reachable all r in Row: r.Line = Open & Hold = Unpaid\n"
+        self.assertEqual(self.findings(text), [])
+
+    def test_a_value_wins_over_the_own_copy_of_a_machine_of_the_same_name(self):
+        text = HELD.replace("Unpaid : {No, Yes} init No cyclic", "Unpaid of Row : {No, Yes} init No cyclic")
+        text = text.replace("Unpaid = No => Unpaid' = Yes", "Unpaid = No & this.hold_payment = Unpaid => Unpaid' = Yes")
+        self.assertEqual(self.findings(text), [])
+        unreachable = text.replace("this.hold_payment = Unpaid => Unpaid'", "this.hold_payment = Clear & this.hold_payment = Unpaid => Unpaid'")
+        self.assertEqual([kind for kind, _ in self.findings(unreachable)], ["UNREACHABLE"])
+
+    def test_the_solver_reads_the_value_too(self):
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 0):
+            self.assertEqual([kind for kind, _ in self.findings(HELD)], ["TOO_LARGE"])
+
+
+SETTINGS = """module settings
+actor Editor
+Ban : {Allowed, Banned}
+Setting key (id) passive {
+    id: Text
+    ban: Ban var init Allowed
+}
+scope Setting 1
+event EditBan(s in Setting, v in Ban) @Editor {
+    => s.ban' = v
+}
+"""
+BANNED_ROWS = """module rows
+import "settings.pdl"
+actor Clerk
+Row key (id) passive {
+    id: Text
+    setting: Setting fixed
+}
+scope Row 1
+Mark of Row : {Clean, Blocked} init Clean cyclic
+Mark.Judge @Clerk {
+    Mark = Clean & this.setting.ban = Banned => Mark' = Blocked
+    Mark = Clean & this.setting.ban = Allowed => ignore
+    Mark = Blocked => Mark' = Clean
+}
+"""
+
+
+class ImportedFieldChangeTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def parse(self, text: str, settings: str = SETTINGS) -> Module:
+        (self.root / "settings.pdl").write_text(settings, encoding="utf-8")
+        return parse_module(text, self.root / "main.pdl")
+
+    def findings(self, text: str, settings: str = SETTINGS) -> list[tuple[str, str]]:
+        return [(f.kind, f.message) for f in unraced(check(self.parse(text, settings)))]
+
+    def test_an_imported_event_that_changes_a_field_the_module_reads_joins_the_checks(self):
+        self.assertEqual(self.findings(BANNED_ROWS), [])
+        self.assertEqual([request.name for request in without_unread_imports(self.parse(BANNED_ROWS)).requests], ["EditBan"])
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 0):
+            self.assertEqual([kind for kind, _ in self.findings(BANNED_ROWS)], ["TOO_LARGE"])
+
+    def test_an_imported_machine_that_changes_a_field_the_module_reads_joins_the_checks(self):
+        owned = SETTINGS.replace(
+            "event EditBan(s in Setting, v in Ban) @Editor {\n    => s.ban' = v\n}\n",
+            "Rule of Setting : {Draft, Live} init Draft cyclic\nRule.Ban @Editor {\n    Rule = Draft => Rule' = Live & this.ban' = Banned\n    Rule = Live => Rule' = Draft & this.ban' = Allowed\n}\n",
+        )
+        self.assertEqual(self.findings(BANNED_ROWS, owned), [])
+        self.assertEqual([machine.name for machine in without_unread_imports(self.parse(BANNED_ROWS, owned)).machines], ["Mark", "Rule"])
+
+    def test_an_imported_event_that_changes_a_field_the_module_does_not_read_stays_out(self):
+        unread = BANNED_ROWS.replace("this.setting.ban = Banned", "Mark = Clean").replace(
+            "    Mark = Clean & this.setting.ban = Allowed => ignore\n", ""
+        )
+        self.assertEqual(without_unread_imports(self.parse(unread)).requests, [])
+
+
+PARTIES = """module parties
+actor Clerk
+Open : {NoOpen, OpenExists}
+Party key (id) passive {
+    id: Text
+    open: Open
+}
+scope Party 1
+Trade of Party : {Active, Ended} init Active final {Ended}
+Trade.End @Clerk {
+    Trade = Active & this.open = OpenExists => Trade' = Ended
+    else reject
+}
+"""
+REQUESTS = """module requests
+import "parties.pdl"
+actor Staff
+Req key (id) passive {
+    id: Text
+    party: Party fixed
+}
+scope Req 1
+Request of Req : {Idle, Requested, Done} init Idle final {Done}
+Request.Submit @Staff {
+    Request = Idle => Request' = Requested
+    else reject
+}
+Request.Finish @Staff {
+    Request = Requested => Request' = Done
+    else reject
+}
+prop ended_after_request: always all r in Req: r.party.Trade = Ended => r.Request != Idle
+"""
+OPEN_DEFINED = """define Party.open {
+    (some r in Req: r.party = this & r.Request = Requested) => OpenExists
+    else NoOpen
+}
+"""
+OPEN_ASSUMED = (
+    "assume open_tracks: all p in Party: (p.open = OpenExists => (some r in Req: r.party = p & r.Request = Requested))"
+    " & ((some r in Req: r.party = p & r.Request = Requested) => p.open = OpenExists)\n"
+)
+
+
+class DefineTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def parse(self, text: str, **files: str) -> Module:
+        for name, content in {"parties": PARTIES, **files}.items():
+            (self.root / f"{name}.pdl").write_text(content, encoding="utf-8")
+        return parse_module(text, self.root / "main.pdl")
+
+    def findings(self, text: str, **files: str) -> list[tuple[str, str]]:
+        return [(f.kind, f.message) for f in unraced(check(self.parse(text, **files)))]
+
+    def test_a_define_ties_an_imported_field_to_the_state_in_every_step(self):
+        self.assertEqual(self.findings(REQUESTS + OPEN_DEFINED), [])
+        free = self.findings(REQUESTS)
+        self.assertEqual([kind for kind, _ in free], ["ASSERTION_FAILED"])
+        assumed = self.findings(REQUESTS + OPEN_ASSUMED)
+        self.assertIn(("UNREACHABLE", "state Requested of Req1.Request is never reached once guards and counters are applied"), assumed)
+        self.assertEqual(check(parse_module(PARTIES)), [])
+
+    def test_a_module_that_imports_the_define_reads_the_bound_field(self):
+        report = 'module report\nimport "main.pdl"\nprop still_bound: always all r in Req: r.party.Trade = Ended => r.Request != Idle\n'
+        self.parse(REQUESTS + OPEN_DEFINED)
+        (self.root / "main.pdl").write_text(REQUESTS + OPEN_DEFINED, encoding="utf-8")
+        self.assertEqual([(f.kind, f.message) for f in unraced(check(parse_module(report, self.root / "report.pdl")))], [])
+
+    def test_a_define_binds_an_enum_variable(self):
+        text = "module desk\nactor Clerk\nDesk : {Staffed, Empty}\n"
+        text += "Shift : {Day, Night} init Day cyclic\nShift.Turn @Clerk {\n    Shift = Day => Shift' = Night\n    Shift = Night => Shift' = Day\n}\n"
+        text += "Gate : {Shut, Opened} init Shut cyclic\nGate.Open @Clerk {\n    Gate = Shut & Desk = Staffed => Gate' = Opened\n    else reject\n}\n"
+        text += "Gate.Close @Clerk {\n    Gate = Opened => Gate' = Shut\n    else reject\n}\n"
+        bound = text + "define Desk {\n    Shift = Day => Staffed\n    else Empty\n}\n"
+        run = "run open_by_day: Gate = Shut & Shift = Day -> Gate.Open -> Gate = Opened & Shift = Day\n"
+        self.assertEqual(self.findings(bound + run), [])
+        night = run.replace("Shift = Day", "Shift = Night")
+        self.assertEqual([kind for kind, _ in self.findings(bound + night)], ["SCENARIO_FAILED"])
+        self.assertEqual([kind for kind, _ in self.findings(text + run)], ["SCENARIO_FAILED"])
+
+    def test_a_define_names_a_field_without_a_mark_and_values_of_its_enum(self):
+        fixed = PARTIES.replace("open: Open", "open: Open fixed")
+        self.assertIn(
+            ("UNDEFINED", "Party.open is a fixed or var field, which only the events set"),
+            self.findings(REQUESTS + OPEN_DEFINED, parties=fixed),
+        )
+        wrong = OPEN_DEFINED.replace("else NoOpen", "else Closed")
+        self.assertIn(("UNDEFINED", "Closed is not a value of Party.open"), self.findings(REQUESTS + wrong))
+        missing = OPEN_DEFINED.replace("Party.open", "Party.shut")
+        self.assertIn(("UNDEFINED", "Party.shut of define is not a field of an entity"), self.findings(REQUESTS + missing))
+        machine = OPEN_DEFINED.replace("Party.open", "Request")
+        self.assertIn(("UNDEFINED", "Request of define is not an enum variable or a field of an entity"), self.findings(REQUESTS + machine))
+
+    def test_cases_that_name_different_values_and_hold_together_contradict(self):
+        overlapping = OPEN_DEFINED.replace("    else NoOpen", "    (some r in Req: r.party = this & r.Request != Idle) => NoOpen\n    else NoOpen")
+        found = self.findings(REQUESTS + overlapping)
+        self.assertEqual([kind for kind, _ in found if kind == "CONTRADICTION"], ["CONTRADICTION"])
+        self.assertTrue(found[0][1].startswith("define Party1.open gives both OpenExists and NoOpen when "))
+
+    def test_a_define_that_reads_itself_is_undefined(self):
+        looping = "define Party.open {\n    this.open = NoOpen => OpenExists\n    else NoOpen\n}\n"
+        self.assertIn(("UNDEFINED", "define Party.open reads itself"), self.findings(REQUESTS + looping))
+
+    def test_a_define_ends_with_else(self):
+        with self.assertRaises(PdlSyntaxError) as raised:
+            parse_module("module m\nE : {A, B}\ndefine E {\n    E = A => B\n}\n")
+        self.assertEqual(raised.exception.message, "define E ends with else and the value that holds when no case does")
+
+    def test_two_files_that_define_one_field_are_a_duplicate(self):
+        other = 'module other\nimport "parties.pdl"\ndefine Party.open {\n    else NoOpen\n}\n'
+        text = REQUESTS.replace('import "parties.pdl"', 'import "parties.pdl"\nimport "other.pdl"') + OPEN_DEFINED
+        found = self.findings(text, other=other)
+        self.assertIn(("DUPLICATE", "define Party.open is defined twice (line 20 and line 3 of other.pdl)"), found)
+        self.parse(text, other=other)
+        (self.root / "main.pdl").write_text(text, encoding="utf-8")
+        plan = load(sorted(self.root.glob("*.pdl")))
+        conflicts = [f.message for f in compare(plan.modules) if f.kind == "INCONSISTENT"]
+        self.assertEqual(conflicts, ["define Party.open differs from main.pdl:20: a product definition defines a variable once"])
+
+    def test_the_define_joins_the_checks_with_the_machines_it_reads(self):
+        kept = without_unread_imports(self.parse(REQUESTS.replace("prop ended_after_request", "prop p") + OPEN_DEFINED))
+        self.assertEqual([machine.name for machine in kept.machines], ["Request", "Trade"])
+
+    def test_a_define_prints_back_and_shows_in_the_appendix(self):
+        module = self.parse(REQUESTS + OPEN_DEFINED)
+        printed = to_text(module, imports=False)
+        self.assertIn("define Party.open {\n    (some r in Req: r.party = this & r.Request = Requested) => OpenExists\n    else NoOpen\n}", printed)
+        self.assertIn("- Party.open: `", render(module, check(module)))
+
+
+MEMBERS = """module members
+actor Keeper
+Member : {Normal, Suspended, Withdrawn} init Normal final {Withdrawn}
+Member.Suspend @Keeper {
+    Member = Normal => Member' = Suspended
+    else reject
+}
+Member.Resume @Keeper {
+    Member = Suspended => Member' = Normal
+    else reject
+}
+Member.Withdraw @Keeper {
+    Member in {Normal, Suspended} => Member' = Withdrawn
+    else reject
+}
+Gate : {Closed, Open} init Closed cyclic
+Gate.Open @Keeper {
+    Gate = Closed & Member != Withdrawn => Gate' = Open
+    else reject
+}
+Gate.Close @Keeper {
+    Gate = Open => Gate' = Closed
+    else reject
+}
+"""
+ALARMED = """module main
+import "members.pdl"
+actor Guard
+Alarm : {Off, On} init Off cyclic
+Alarm.Ring @Guard {
+    Alarm = Off & Gate = Open => Alarm' = On
+    else reject
+}
+Alarm.Stop @Guard {
+    Alarm = On => Alarm' = Off
+    else reject
+}
+"""
+
+
+class ImportedReductionTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def parse(self, text: str, members: str = MEMBERS) -> Module:
+        (self.root / "members.pdl").write_text(members, encoding="utf-8")
+        return parse_module(text, self.root / "main.pdl")
+
+    def compared(self, text: str, members: str = MEMBERS) -> tuple[list[Finding], list[Finding]]:
+        module = self.parse(text, members)
+        with mock.patch("pdl.checks.imported_reduction", return_value=None):
+            plain = check(module)
+        return check(module), plain
+
+    def states(self, text: str, members: str = MEMBERS) -> int:
+        system = analyze(self.parse(text, members)).system
+        assert system is not None
+        return len(system.seen)
+
+    def test_imported_states_that_lead_to_the_same_values_count_once(self):
+        self.assertEqual(self.states(ALARMED), 8)
+        with mock.patch("pdl.checks.imported_reduction", return_value=None):
+            self.assertEqual(self.states(ALARMED), 12)
+        reduced, plain = self.compared(ALARMED)
+        self.assertEqual((reduced, plain), ([], []))
+
+    def test_the_findings_and_their_paths_stay_the_same(self):
+        extra = "inv quiet: Alarm = On => Gate = Open\nprop rings: always Alarm = On => can Alarm = Off\n"
+        extra += "Alarm.Panic @Guard {\n    Alarm = On & Gate = Closed => Alarm' = Off\n    else reject\n}\n"
+        reduced, plain = self.compared(ALARMED + extra)
+        self.assertEqual([(f.kind, f.message) for f in reduced], [(f.kind, f.message) for f in plain])
+        self.assertEqual([f.kind for f in reduced], ["INVARIANT_VIOLATED"])
+        jamming = MEMBERS.replace("{Closed, Open} init Closed cyclic", "{Closed, Open, Jammed} init Closed cyclic")
+        jamming += "Gate.Jam @Keeper {\n    Gate = Open & Member = Withdrawn => Gate' = Jammed\n    else reject\n}\n"
+        stuck = ALARMED.replace("Alarm = On => Alarm' = Off", "Alarm = On & Gate = Closed => Alarm' = Off")
+        reduced, plain = self.compared(stuck + "prop stops: always Alarm = On => can Alarm = Off\n", jamming)
+        self.assertEqual([(f.kind, f.message) for f in reduced], [(f.kind, f.message) for f in plain])
+        self.assertEqual([f.kind for f in reduced], ["TRAP", "ASSERTION_FAILED"])
+        self.assertLess(self.states(stuck, jamming), 18)
+
+    def test_a_module_that_reads_every_imported_value_or_a_fair_imported_event_checks_every_state(self):
+        reading = ALARMED + "inv known: Member = Withdrawn => Member = Withdrawn\n"
+        self.assertEqual(self.states(reading), 12)
+        self.assertEqual(self.states(ALARMED + "fair Member.Resume\n"), 12)
+
+    def test_an_imported_machine_that_reads_a_define_of_the_module_leaves_the_imported_part(self):
+        staffed = MEMBERS.replace("Gate = Closed & Member != Withdrawn", "Gate = Closed & Member != Withdrawn & Desk = Staffed")
+        staffed = staffed.replace("Member in {Normal, Suspended} =>", "Member in {Normal, Suspended} & Noise in {Calm, Loud} =>")
+        staffed += "Desk : {Staffed, Empty}\nNoise : {Calm, Loud} init Calm cyclic\n"
+        staffed += "Noise.Toggle @Keeper {\n    Noise = Calm => Noise' = Loud\n    Noise = Loud => Noise' = Calm\n}\n"
+        bound = ALARMED + "define Desk {\n    Alarm = Off => Staffed\n    else Empty\n}\ninv quiet: Alarm = On => Gate = Open\n"
+        reduced, plain = self.compared(bound, staffed)
+        self.assertEqual([(f.kind, f.message) for f in reduced], [(f.kind, f.message) for f in plain])
+        self.assertEqual([f.kind for f in reduced], ["INVARIANT_VIOLATED"])
+        self.assertEqual(self.states(bound, staffed), 12)
+        with mock.patch("pdl.checks.imported_reduction", return_value=None):
+            self.assertEqual(self.states(bound, staffed), 24)
+
+    def test_fixed_values_that_an_assumption_narrows_are_enumerated_past_the_limit_of_their_combinations(self):
+        text = "module tiles\nactor Clerk\nShade : {A, B, C, D, E}\nTile key (id) passive {\n    id: Text\n    shade: Shade fixed\n}\nscope Tile 3\n"
+        text += "Flip of Tile : {Down, Up} init Down cyclic\nFlip.Turn @Clerk {\n    Flip = Down & this.shade = A => Flip' = Up\n"
+        text += "    Flip = Up => Flip' = Down\n    else reject\n}\n"
+        narrowed = text + "assume same: all s in Tile: all t in Tile: s.shade = t.shade\n"
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 50):
+            self.assertEqual([f.kind for f in check(parse_module(narrowed))], [])
+            self.assertEqual([f.kind for f in check(parse_module(text))], ["TOO_LARGE"])
+        system = analyze(parse_module(narrowed)).system
+        assert system is not None
+        self.assertEqual(len({config[-3:] for config in system.seen}), 5)
+
+    def test_imported_machines_that_share_no_value_are_grouped_apart(self):
+        lamps = MEMBERS.replace("module members", "module lamps").replace("Member", "Lamp").replace("Gate", "Shade").replace("Keeper", "Porter")
+        (self.root / "lamps.pdl").write_text(lamps, encoding="utf-8")
+        text = ALARMED.replace('import "members.pdl"', 'import "members.pdl"\nimport "lamps.pdl"')
+        text = text.replace("Alarm = Off & Gate = Open", "Alarm = Off & Gate = Open & Shade = Open")
+        module = self.parse(text)
+        # The two imported files reach 36 parts together and 6 each, and the module reaches 32 configurations once they are grouped.
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 33):
+            self.assertEqual(check(module), [])
+            system = analyze(module).system
+            assert system is not None
+            self.assertEqual(len(system.seen), 32)
+            with mock.patch("pdl.checks.imported_reduction", return_value=None):
+                self.assertEqual([f.kind for f in check(module)], ["TOO_LARGE"])
+
+    def test_a_module_that_only_reads_imported_machines_enumerates_nothing(self):
+        rules = 'module rules\nimport "members.pdl"\nactor Guard\naction Pass by (Guard)\nDoor {}\npermit Guard Pass Door: Gate = Open\nforbid Guard Pass Door: Gate = Closed\n'
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 0):
+            self.assertEqual(check(self.parse(rules)), [])
+            self.assertEqual([f.kind for f in check(self.parse(ALARMED))], ["TOO_LARGE"])
+
+    def test_diff_compares_the_states_of_the_machines_of_the_module(self):
+        self.assertEqual(reached(self.parse(ALARMED)), {"Alarm": {"Off", "On"}})
+
+    def test_an_unreachable_own_state_stays_unreachable(self):
+        never = ALARMED.replace("Alarm = Off & Gate = Open", "Alarm = Off & Gate = Open & Gate = Closed")
+        reduced, plain = self.compared(never)
+        self.assertEqual([(f.kind, f.message) for f in reduced], [(f.kind, f.message) for f in plain])
+        self.assertIn("UNREACHABLE", [f.kind for f in reduced])
 
 
 if __name__ == "__main__":

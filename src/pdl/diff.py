@@ -152,7 +152,12 @@ def reached(module: Module) -> dict[str, set[str]] | None:
     if analysis.system is None:
         return None if analysis.limited else {}
     system = analysis.system
-    machines = [machine for machine in analysis.module.machines if not machine.replica and machine.name in system.names]
+    # The file that declares an imported machine reports its states, and the checks keep one of the imported states that act alike.
+    machines = [
+        machine
+        for machine in analysis.module.machines
+        if not machine.replica and machine.name in system.names and not analysis.module.imported(machine.line)
+    ]
     return {
         machine.name.split(".")[-1]: {config[system.names.index(machine.name)] for config in system.seen} for machine in machines
     }
