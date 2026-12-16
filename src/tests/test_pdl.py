@@ -22,6 +22,7 @@ from pdl.checks import (
     check_system,
     compile_text,
     entering,
+    evaluate,
     first_of_swaps,
     interchangeable,
     kind_level,
@@ -32,6 +33,8 @@ from pdl.checks import (
     without_unread_imports,
 )
 from pdl.cli import check_consistency, main
+from pdl import composite
+from pdl.composite import split_conditions
 from pdl.ground import expand
 from pdl.model import TIME_ACTOR
 from pdl.narrate import Teller, narrate, narrate_refusal
@@ -6000,7 +6003,154 @@ class ImportedReductionTest(unittest.TestCase):
         self.assertEqual([(f.kind, f.message) for f in reduced], [(f.kind, f.message) for f in plain])
         self.assertIn("UNREACHABLE", [f.kind for f in reduced])
 
+    def test_a_group_too_large_to_enumerate_is_grouped_by_its_lower_layer_and_each_party(self):
+        (self.root / "parties.pdl").write_text(SWEEP_PARTIES, encoding="utf-8")
+        failing = SWEEPING + "prop never_both_swept: always !(all p in Party: p.Deal = Swept) | Alarm = Off\n"
+        for text in (SWEEPING, failing):
+            module = parse_module(text, self.root / "main.pdl")
+            with mock.patch("pdl.checks.imported_reduction", return_value=None):
+                plain = [(f.kind, f.message) for f in unraced(check(module))]
+                full = analyze(module).system
+            # The member, the note, and two deals take 240 values together, and their classes combine to 48 nodes.
+            with mock.patch("pdl.checks.SYSTEM_LIMIT", 100):
+                reduced = [(f.kind, f.message) for f in unraced(check(module))]
+                system = analyze(module).system
+                with mock.patch("pdl.checks.composite_classes", return_value=None):
+                    self.assertIn("TOO_LARGE", [f.kind for f in check(module)])
+            assert system is not None and full is not None
+            self.assertEqual(reduced, plain)
+            self.assertEqual((len(system.seen), len(full.seen)), (64, 480))
+        self.assertEqual(plain[0][0], "ASSERTION_FAILED")
+        self.assertIn("Sweep", plain[0][1])
 
+    def test_the_lower_layer_holds_the_lowest_machines_below_the_parties(self):
+        (self.root / "parties.pdl").write_text(SWEEP_PARTIES, encoding="utf-8")
+        (self.root / "lamps.pdl").write_text(LAMPS, encoding="utf-8")
+        module = parse_module(LIT, self.root / "main.pdl")
+        with mock.patch("pdl.checks.imported_reduction", return_value=None):
+            plain = [(f.kind, f.message) for f in unraced(check(module))]
+        # The lamp reads both deals, which read the member, so the member and the note form the lower layer of 15 values.
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 60):
+            self.assertEqual([(f.kind, f.message) for f in unraced(check(module))], plain)
+            system = analyze(module).system
+            assert system is not None
+            self.assertEqual(len(system.seen), 16)
+            # The member, the note, and the deals take 240 values, which pass the limit as one lower layer.
+            widest = composite.lower_layers
+            with mock.patch("pdl.composite.lower_layers", side_effect=lambda *arguments: widest(*arguments)[-1:]):
+                self.assertIn("TOO_LARGE", [f.kind for f in check(module)])
+
+    def test_the_conditions_of_a_step_split_where_they_share_no_chosen_value(self):
+        def check_formula(formula, assignment):
+            return evaluate(formula, assignment, {}, Index(parse_module("module m\n")))
+
+        first = Atom("Party1.picked", "=", "Yes")
+        second = Atom("Party2.picked", "=", "Yes")
+        every = [{"Party1.picked": a, "Party2.picked": b} for a in ("Yes", "No") for b in ("Yes", "No")]
+        pieces = split_conditions([And([first, Atom("Party1.Deal", "=", "Open")]), second], [], every, {"Party1.Deal"}, check_formula)
+        assert pieces is not None
+        self.assertEqual([piece.names for piece in pieces], [frozenset(), frozenset({"Party1.Deal"}), frozenset()])
+        self.assertTrue(pieces[0].holds({}, {}))
+        self.assertTrue(pieces[1].holds({"Party1.Deal": "Open"}, {}))
+        self.assertFalse(pieces[1].holds({"Party1.Deal": "Idle"}, {}))
+        # A fact that ties the two choices leaves one piece, because each piece cannot choose on its own.
+        tied = [combination for combination in every if combination["Party1.picked"] != combination["Party2.picked"]]
+        joined = split_conditions([first, second], [], tied, set(), check_formula)
+        assert joined is not None
+        self.assertEqual(len(joined), 1)
+        self.assertFalse(joined[0].holds({}, {}))
+        self.assertIsNone(split_conditions([first], [], [], set(), check_formula))
+
+
+SWEEP_PARTIES = """module parties
+actor Keeper
+Member : {Normal, Suspended, Withdrawn} init Normal final {Withdrawn}
+Member.Suspend @Keeper {
+    Member = Normal & Note = Fifth => Member' = Suspended
+    else reject
+}
+Member.Resume @Keeper {
+    Member = Suspended => Member' = Normal
+    else reject
+}
+Member.Withdraw @Keeper {
+    Member in {Normal, Suspended} => Member' = Withdrawn
+    else reject
+}
+Note : {First, Second, Third, Fourth, Fifth} init First cyclic
+Note.Turn @Keeper {
+    Note = First & Member != Withdrawn => Note' = Second
+    Note = Second & Member != Withdrawn => Note' = Third
+    Note = Third & Member != Withdrawn => Note' = Fourth
+    Note = Fourth & Member != Withdrawn => Note' = Fifth
+    Note = Fifth & Member != Withdrawn => Note' = First
+    else reject
+}
+Party key (id) {
+    id: Text
+}
+scope Party 2
+Deal of Party : {Idle, Open, Closed, Swept} init Idle cyclic
+Deal.Open @Keeper {
+    Deal = Idle & Member != Withdrawn => Deal' = Open
+    else reject
+}
+Deal.Close @Keeper {
+    Deal = Open => Deal' = Closed
+    else reject
+}
+Deal.Reset @Keeper {
+    Deal in {Closed, Swept} & Member = Normal => Deal' = Idle
+    else reject
+}
+event Sweep @Keeper {
+    (all p in Party: p.Deal = Open) => (all p in Party: p.Deal' = Swept)
+    else reject
+}
+"""
+SWEEPING = """module main
+import "parties.pdl"
+actor Guard
+Alarm : {Off, On} init Off cyclic
+Alarm.Ring @Guard {
+    Alarm = Off & (some p in Party: p.Deal = Swept) => Alarm' = On
+    else reject
+}
+Alarm.Stop @Guard {
+    Alarm = On => Alarm' = Off
+    else reject
+}
+prop rings: reachable Alarm = On
+prop calm: always Alarm = On => can Alarm = Off
+"""
+LAMPS = """module lamps
+import "parties.pdl"
+actor Lighter
+Lamp : {Dark, Lit} init Dark cyclic
+Lamp.Light @Lighter {
+    Lamp = Dark & (some p in Party: p.Deal = Swept) => Lamp' = Lit
+    else reject
+}
+Lamp.Dim @Lighter {
+    Lamp = Lit => Lamp' = Dark
+    else reject
+}
+"""
+LIT = """module main
+import "lamps.pdl"
+actor Guard
+Alarm : {Off, On} init Off cyclic
+Alarm.Ring @Guard {
+    Alarm = Off & Lamp = Lit => Alarm' = On
+    else reject
+}
+Alarm.Stop @Guard {
+    Alarm = On => Alarm' = Off
+    else reject
+}
+prop rings: reachable Alarm = On
+prop calm: always Alarm = On => can Alarm = Off
+"""
 BADGED = ALARMED + """Badge : {Clear, Flagged} init Clear cyclic
 Badge.Reset @Guard {
     Badge = Flagged => Badge' = Clear
