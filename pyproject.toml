@@ -1,6 +1,6 @@
 [project]
 name = "product-definition-language"
-version = "0.15.0"
+version = "0.16.0"
 description = "Compiler that finds holes in product definitions and renders hole-free modules."
 readme = "README.md"
 requires-python = ">=3.11"
