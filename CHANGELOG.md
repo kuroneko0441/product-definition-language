@@ -2,6 +2,27 @@
 
 This file records the notable changes of each release of the product definition language (PDL) compiler. Each release is tagged `v<version>` in the Git repository.
 
+## 0.11.0 - 2026-12-16
+
+This release adds the following feature:
+
+- A module adds fields to an entity of a file that it imports by declaring the entity again with the same key, and two imported files that each declare a slice of one entity give the module one entity. Slices whose keys, shared field types, or `fixed` and `var` marks differ are reported as `DUPLICATE` with the difference.
+
+This release changes the following behavior:
+
+- A guard that reads its own machine by name or as `this.<Machine>`, also inside parentheses or a `pred`, reads the state that the clause leaves.
+- The checks of a module leave out an imported machine that only a computed value names as a source.
+- A clause whose enum combinations pass the enumeration limit keeps its guard, because the solver finds an enabling combination for each configuration. A `TOO_LARGE` finding about such a clause now means that the solver could not decide its combinations.
+- The checks of the combined machine states run many times faster, so modules that took minutes take seconds.
+
+This release fixes the following problems:
+
+- An imported file reads what it imports whatever order the importing module lists its imports in, so a label of an imported field no longer fails as undefined.
+- A guard of a machine of an entity that names the machine inside parentheses is no longer `UNDEFINED`.
+- A `pred` that reads the machine of its own clause through `this` no longer gives a `CONTRADICTION` with a state that the clause does not leave.
+- A clause with too many enum combinations no longer reaches states that its guard forbids, which reported invariant violations that cannot happen.
+- A `DUPLICATE` of an imported definition is reported at the line of the importing module, so the message names the lines of the right files.
+
 ## 0.10.0 - 2026-12-14
 
 This release adds the following feature:
