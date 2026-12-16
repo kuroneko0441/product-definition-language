@@ -2,6 +2,25 @@
 
 This file records the notable changes of each release of the product definition language (PDL) compiler. Each release is tagged `v<version>` in the Git repository.
 
+## 0.13.0 - 2026-12-16
+
+This release adds the following feature:
+
+- `define <Entity>.<field> { <formula> => <Value> … else <Value> }` and `define <Enum> { … }` tie a field without a mark or an enum variable to the state in every step. A module that imports the field of another file binds it to its own machines this way, and the guards of the imported machines read the bound value. Cases that give different values and can hold together are a `CONTRADICTION`.
+
+This release changes the following behavior:
+
+- The checks of a module include an imported machine or an imported event without a machine that changes a `var` field which the module or an included imported machine reads.
+- The checks count once the imported states that give the module the same values and lead to states that it cannot tell apart, so a module that reads one imported machine no longer pays for every machine that the guards of that machine read.
+- The checks enumerate the fixed values that the assumptions over them allow, so a scope whose fixed values have too many combinations no longer passes the limit when the assumptions narrow them.
+- A step checks only the assumptions that read a value it changes, and the starts share the combinations of the values that the assumptions leave open, which give the same results in less time.
+- A module that declares no machine, event, assumption, invariant, or property no longer enumerates the states of the machines that it imports.
+- `pdl diff` compares the reachable states of the machines that a module declares and leaves the imported machines to their files.
+
+This release fixes the following problem:
+
+- A comparison of a field with a value that shares its name with a machine or an enum variable, such as `this.hold_payment = Unpaid` next to a machine `Unpaid`, reads the value instead of reporting `UNIT_MISMATCH` or `UNDEFINED`.
+
 ## 0.12.1 - 2026-12-16
 
 This release fixes the following problem:
