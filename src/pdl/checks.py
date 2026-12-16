@@ -8,7 +8,7 @@ from itertools import combinations, islice, product
 from pathlib import Path
 from typing import assert_never
 
-from .ground import chosen_variable, expand, quantifiers, terms
+from .ground import NONE, chosen_variable, expand, mentions, quantifiers, terms
 from .kernel import Action, Assign, Increase, Update
 from .solver import Block, TransitionSystem, Undecided, conflicting_laws, find_bound_world, find_world
 from .project import Definition, beside, referenced_unknowns, statement_assumptions, union, unverified
@@ -145,6 +145,13 @@ class Move:
     action: int
     successor: tuple
     chosen: tuple[tuple[str, str], ...]
+    # The imported events that the move takes first, which change no value that the module reads.
+    before: tuple["Move", ...] = ()
+
+
+def unfold(moves: list[Move]) -> list[Move]:
+    """Returns the moves with the imported events that each one takes first."""
+    return [step for move in moves for step in (*move.before, move)]
 
 
 @dataclass
@@ -167,11 +174,7 @@ class System:
         return dict(zip(self.names, config))
 
     def labels(self, config: tuple) -> list[str]:
-        path = []
-        while (previous := self.seen[config]) is not None:
-            path.append(self.steps[config])
-            config = previous
-        return list(reversed(path))
+        return [self.actions[move.action].label for move in self.trail(config)[1]]
 
     def fixed(self, config: tuple) -> dict[str, str]:
         return dict(zip(self.rigid, config[len(config) - len(self.rigid) :]))
@@ -194,7 +197,7 @@ class System:
                 for move in self.moves.get(previous, ())
                 if move.successor == config and self.actions[move.action].label == label
             )
-            path.append(move)
+            path += reversed(unfold([move]))
             config = previous
         return config, list(reversed(path))
 
@@ -1664,6 +1667,9 @@ class Reduction:
     parts: list[tuple[list[int], dict[tuple, int]]]
     outside: list[int]
     hidden: set[str]
+    # The imported events of each part, which a stuttering reduction replaces with the moves of its classes.
+    steps: list[list[Action]] = field(default_factory=list)
+    stuttering: bool = False
 
     def key(self, config: tuple) -> tuple:
         classes = []
@@ -1703,6 +1709,85 @@ def refined(nodes: list[tuple], edges: dict[tuple, list[tuple]], labels: dict[tu
         classes, count = following, len(numbers)
 
 
+def components(nodes: Iterable[tuple], following: Callable[[tuple], Iterable[tuple]]) -> list[list[tuple]]:
+    """Returns the strongly connected components of a graph, each after the components that it reaches."""
+    order: dict[tuple, int] = {}
+    low: dict[tuple, int] = {}
+    stack: list[tuple] = []
+    waiting: set[tuple] = set()
+    result: list[list[tuple]] = []
+
+    def enter(node: tuple) -> tuple[tuple, Iterator[tuple]]:
+        order[node] = low[node] = len(order)
+        stack.append(node)
+        waiting.add(node)
+        return node, iter(following(node))
+
+    # Tarjan's algorithm with its own stack, because a path of configurations can be longer than the recursion limit.
+    for root in nodes:
+        if root in order:
+            continue
+        work = [enter(root)]
+        while work:
+            node, targets = work[-1]
+            unvisited = None
+            for target in targets:
+                if target not in order:
+                    unvisited = target
+                    break
+                if target in waiting:
+                    low[node] = min(low[node], order[target])
+            if unvisited is not None:
+                work.append(enter(unvisited))
+                continue
+            work.pop()
+            if work:
+                low[work[-1][0]] = min(low[work[-1][0]], low[node])
+            if low[node] == order[node]:
+                component = [stack.pop()]
+                while component[-1] != node:
+                    component.append(stack.pop())
+                waiting.difference_update(component)
+                result.append(component)
+    return result
+
+
+def stuttered(nodes: list[tuple], edges: dict[tuple, list[tuple]], labels: dict[tuple, tuple]) -> tuple[dict[tuple, int], set[tuple]]:
+    """Splits the nodes into the classes of divergence-preserving branching bisimulation, and returns the nodes that can stay in their class forever.
+
+    Two nodes of one class have the same label, reach the same other classes through steps that stay in their class, and can both stay in it forever or neither can.
+    """
+    numbers: dict[tuple, int] = {}
+    classes = {node: numbers.setdefault(labels[node], len(numbers)) for node in nodes}
+    count = len(numbers)
+    while True:
+        leaving: dict[tuple, frozenset[int]] = {}
+        diverging: set[tuple] = set()
+        inert = {node: [target for target in edges[node] if classes[target] == classes[node]] for node in nodes}
+        for component in components(nodes, inert.__getitem__):
+            members = set(component)
+            exits: set[int] = set()
+            endless = len(component) > 1
+            for node in component:
+                for target in edges[node]:
+                    if classes[target] != classes[node]:
+                        exits.add(classes[target])
+                    elif target not in members:
+                        exits |= leaving[target]
+                        endless = endless or target in diverging
+                    elif target == node:
+                        endless = True
+            for node in component:
+                leaving[node] = frozenset(exits)
+            if endless:
+                diverging |= members
+        numbers = {}
+        following = {node: numbers.setdefault((classes[node], node in diverging, leaving[node]), len(numbers)) for node in nodes}
+        if len(numbers) == count:
+            return following, diverging
+        classes, count = following, len(numbers)
+
+
 def imported_reduction(
     module: Module,
     names: list[str],
@@ -1712,11 +1797,13 @@ def imported_reduction(
     mixed: list[set[str]],
     successors: Callable[[tuple, list[Action]], Iterator[tuple[Action, tuple]]],
     read: Callable[[Action], set[str]],
+    stuttering: bool = False,
 ) -> Reduction | None:
     """Groups the imported parts of the configurations whose futures the module cannot tell apart, or returns None when it cannot.
 
     The imported part holds the machines and values that imported events change without reading what the module changes.
     The rest of the module only reads that part, so two imported parts that give it the same values and step into the same groups lead to the same findings.
+    A stuttering reduction also groups the parts that reach the same groups only after imported events that change no value the module reads.
     """
 
     def touched(action: Action) -> set[str]:
@@ -1763,14 +1850,21 @@ def imported_reduction(
         if name in inside:
             groups.setdefault(owner(name), []).append(position)
     parts = []
+    shown = {position for position, name in enumerate(names) if name in observed}
+    fixed = {position for position, name in enumerate(names) if name in rigid}
+    stepping = []
     for positions in groups.values():
         steps = [action for action in inner if touched(action) & {names[position] for position in positions}]
-        classes = part_classes(positions, starts, steps, {position for position, name in enumerate(names) if name in observed}, successors)
+        if stuttering:
+            classes = stuttering_classes(positions, starts, steps, shown, fixed, successors)
+        else:
+            classes = part_classes(positions, starts, steps, shown, successors)
         parts.append((positions, classes))
+        stepping.append(steps if classes else [])
     if all(len(set(classes.values())) == len(classes) for _, classes in parts):
         return None
     outside = [position for position, name in enumerate(names) if name not in inside]
-    return Reduction(parts, outside, inside - observed)
+    return Reduction(parts, outside, inside - observed, stepping, stuttering)
 
 
 def part_classes(
@@ -1808,8 +1902,110 @@ def part_classes(
     return refined(list(edges), edges, labels)
 
 
-def fixed_worlds(rigid: list[str], domains: list[list[str]], filters: list[Formula], index: Index) -> Iterator[tuple[str, ...]]:
-    """Yields the combinations of fixed values that the formulas over them allow, testing each formula once its values are chosen."""
+def stuttering_classes(
+    positions: list[int],
+    starts: list[tuple],
+    steps: list[Action],
+    shown: set[int],
+    fixed: set[int],
+    successors: Callable[[tuple, list[Action]], Iterator[tuple[Action, tuple]]],
+) -> dict[tuple, int]:
+    """Groups the values at the positions that the steps reach from the starts by the shown values that they can lead to, or returns no groups past the limit.
+
+    The steps never change a fixed value, so the values reached from each combination of fixed values are grouped on their own first.
+    The groups of every combination then form one smaller graph, whose own grouping joins the alike groups of different combinations.
+    """
+    template = starts[0]
+
+    def full(part: tuple) -> tuple:
+        config = list(template)
+        for position, value in zip(positions, part):
+            config[position] = value
+        return tuple(config)
+
+    def label(part: tuple) -> tuple:
+        return tuple(value for position, value in zip(positions, part) if position in shown)
+
+    kept = [number for number, position in enumerate(positions) if position in fixed]
+    worlds: dict[tuple, list[tuple]] = {}
+    for config in starts:
+        part = tuple(config[position] for position in positions)
+        worlds.setdefault(tuple(part[number] for number in kept), []).append(part)
+    local: dict[tuple, tuple[int, int]] = {}
+    joined: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    joined_labels: dict[tuple[int, int], tuple] = {}
+    for world, first in enumerate(worlds.values()):
+        edges: dict[tuple, list[tuple]] = {}
+        queue = deque(dict.fromkeys(first))
+        found = set(queue)
+        while queue:
+            part = queue.popleft()
+            targets = edges[part] = []
+            for _, successor in successors(full(part), steps):
+                target = tuple(successor[position] for position in positions)
+                targets.append(target)
+                if target not in found:
+                    found.add(target)
+                    queue.append(target)
+                    if len(found) > SYSTEM_LIMIT:
+                        return {}
+        classes, diverging = stuttered(list(edges), edges, {part: label(part) for part in edges})
+        for part, number in classes.items():
+            node = (world, number)
+            local[part] = node
+            joined_labels[node] = label(part)
+            targets = joined.setdefault(node, [])
+            # A class that its parts can stay in forever keeps a step to itself, so the joined graph keeps that it can.
+            targets += [(world, classes[target]) for target in edges[part] if classes[target] != number or part in diverging]
+        if len(joined) > SYSTEM_LIMIT:
+            return {}
+    nodes = list(joined)
+    final, _ = stuttered(nodes, {node: list(dict.fromkeys(targets)) for node, targets in joined.items()}, joined_labels)
+    return {part: final[node] for part, node in local.items()}
+
+
+def interchangeable(module: Module, index: Index) -> dict[str, list[str]]:
+    """Returns the values that no statement names alone and that belong to the same enums and listed sets, each with the values that it can be swapped with.
+
+    Swapping such values in every enum at once maps each run of the module to a run with the same findings.
+    """
+    found = module.mentions or mentions(module)
+    # An instance of an entity owns the variables named after it, so a reference to it is never swapped.
+    instances = {name.split(".")[0] for name in index.enums if "." in name}
+    owners: dict[str, list[tuple[str, ...]]] = {}
+    for domain in dict.fromkeys(tuple(definition.values) for definition in index.enums.values()):
+        for value in domain:
+            owners.setdefault(value, []).append(domain)
+    groups: dict[tuple, list[str]] = {}
+    for value, domains in owners.items():
+        if value not in found.named and value not in instances and value != NONE and not is_number(value):
+            sets = tuple(sorted(tuple(sorted(listed)) for listed in found.listed.get(value, ())))
+            groups.setdefault((tuple(domains), sets), []).append(value)
+    return {value: group for group in groups.values() if len(group) > 1 for value in group}
+
+
+def first_of_swaps(values: Iterable[str], swaps: dict[str, list[str]]) -> bool:
+    """Tells whether values take the swappable values of each group in the order of the group, which one combination of each swapped set does."""
+    used: dict[int, int] = {}
+    for value in values:
+        group = swaps.get(value)
+        if group is None:
+            continue
+        count = used.get(id(group), 0)
+        if group.index(value) > count:
+            return False
+        if group.index(value) == count:
+            used[id(group)] = count + 1
+    return True
+
+
+def fixed_worlds(
+    rigid: list[str], domains: list[list[str]], filters: list[Formula], index: Index, swaps: dict[str, list[str]] | None = None
+) -> Iterator[tuple[str, ...]]:
+    """Yields the combinations of fixed values that the formulas over them allow, testing each formula once its values are chosen.
+
+    With values that can be swapped, it yields one combination of each set that swapping them maps into each other, which takes them in their order.
+    """
     order = list(dict.fromkeys([*(name for formula in filters for name in sorted(free_enums(formula, index)) if name in rigid), *rigid]))
     position = {name: number for number, name in enumerate(order)}
     tests: dict[int, list[Formula]] = {}
@@ -1817,16 +2013,27 @@ def fixed_worlds(rigid: list[str], domains: list[list[str]], filters: list[Formu
         tests.setdefault(max((position[name] for name in free_enums(formula, index) if name in position), default=0), []).append(formula)
     values = dict(zip(rigid, domains))
     chosen: dict[str, str] = {}
+    swapping = swaps or {}
+    # The number of values of each group of swappable values that the chosen combination already uses.
+    used: dict[int, int] = {}
 
     def descend(depth: int) -> Iterator[tuple[str, ...]]:
         if depth == len(order):
             yield tuple(chosen[name] for name in rigid)
             return
         for value in values[order[depth]]:
+            group = swapping.get(value)
+            fresh = group is not None and group.index(value) == used.get(id(group), 0)
+            if group is not None and group.index(value) > used.get(id(group), 0):
+                continue
             chosen[order[depth]] = value
             if all(evaluate(formula, chosen, {}, index) for formula in tests.get(depth, [])):
+                if fresh:
+                    used[id(group)] = used.get(id(group), 0) + 1
                 yield from descend(depth + 1)
-        del chosen[order[depth]]
+                if fresh:
+                    used[id(group)] -= 1
+        chosen.pop(order[depth], None)
 
     return descend(0)
 
@@ -1967,6 +2174,10 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
         # The assumptions over fixed values alone can allow few of their combinations even when all of them are too many.
         filters = [*settled, *(formula for _, formula, enums in pruning if enums <= set(rigid))]
         allowed = list(islice(fixed_worlds(rigid, domains, filters, index), SYSTEM_LIMIT + 1))
+        swaps = interchangeable(module, index) if len(allowed) > SYSTEM_LIMIT else {}
+        if swaps:
+            # Fixed values that no statement names stand for each other, so one combination of those that swapping them relates is enough.
+            allowed = list(islice(fixed_worlds(rigid, domains, filters, index, swaps), SYSTEM_LIMIT + 1))
         if len(allowed) <= SYSTEM_LIMIT:
             size, fixed_values = len(allowed), allowed
     problems = []
@@ -2089,6 +2300,8 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
 
     values = {name: definition.values for name, definition in index.enums.items()}
     undecided: set[int] = set()
+    # The findings about actions that the solver could not decide, which hold whatever the enumeration groups.
+    unsure: set[int] = set()
     breaking: dict[tuple, dict[str, str] | None] = {}
 
     def premises_of(action: Action, assignment: dict[str, str], after: dict[str, str] | None) -> list[tuple[Formula, dict[str, str]]]:
@@ -2112,6 +2325,7 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
                 subject=(owner, transition.source, transition.event, transition.target) if owner else (transition.event,),
             )
         )
+        unsure.add(id(findings[-1]))
 
     def solve_enabling(action: Action, assignment: dict[str, str]) -> tuple[list[dict[str, str]], dict[str, str], list[str]]:
         """Finds the smallest enum combination that enables an action whose combinations are too many to enumerate."""
@@ -2177,38 +2391,78 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
     def reads(action: Action) -> set[str]:
         return {*reading[id(action)], *([action.machine] if action.machine else [])}
 
-    reduction = imported_reduction(module, names, rigid, actions, list(seen), [enums for _, _, enums in mixed], successors, reads) if seen else None
-    if reduction is not None:
-        system.hidden = reduction.hidden
-        firsts: dict[tuple, tuple] = {}
-        for config in list(seen):
-            if firsts.setdefault(reduction.key(config), config) != config:
-                del seen[config]
-        queue = deque(seen)
-    representatives: dict[tuple, tuple] = {} if reduction is None else {reduction.key(config): config for config in seen}
+    def chosen_of(action: Action, opening: list[dict[str, str]], assignment: dict[str, str]) -> tuple[tuple[str, str], ...]:
+        read = set(action.free) | set(module.choices)
+        return tuple(sorted((name, value) for name, value in {**opening[0], **assignment}.items() if name in read))
 
-    while queue:
-        config = queue.popleft()
-        assignment = system.assignment(config)
-        for position, (invariant, formula) in enumerate(watched):
-            if position not in violated and not evaluate(formula, assignment, {}, index):
-                violated.add(position)
-                findings.append(
-                    Finding(
-                        "INVARIANT_VIOLATED",
-                        f"invariant {invariant.name} over machine states fails after: {describe_path(config)} ({describe(assignment)})",
-                        invariant.line,
-                        subject=(invariant.name,),
-                        witness=system.witness(config, assignment),
-                    )
-                )
-        for action in actions:
+    starts = list(seen)
+    explored = len(findings)
+
+    def explore(reduction: Reduction | None) -> bool:
+        """Enumerates the configurations from the starts, or returns False once they pass the limit."""
+        if reduction is not None:
+            system.hidden = reduction.hidden
+            firsts: dict[tuple, tuple] = {}
+            for config in list(seen):
+                if firsts.setdefault(reduction.key(config), config) != config:
+                    del seen[config]
+        queue = deque(seen)
+        representatives: dict[tuple, tuple] = {} if reduction is None else {reduction.key(config): config for config in seen}
+        stuttering = reduction if reduction is not None and reduction.stuttering else None
+        inner = set() if stuttering is None else {id(action) for steps in stuttering.steps for action in steps}
+        exits_of: dict[tuple[int, tuple], list[tuple[list[tuple[Action, tuple]], Action, tuple]]] = {}
+
+        def part_exits(number: int, part: tuple) -> list[tuple[list[tuple[Action, tuple]], Action, tuple]]:
+            """Returns a path through imported events that keep the class of a part to a step into each other class, and to each step that can repeat in it."""
+            assert stuttering is not None
+            if (number, part) in exits_of:
+                return exits_of[(number, part)]
+            places, classes = stuttering.parts[number]
+            home = classes[part]
+            parents: dict[tuple, tuple[tuple, Action] | None] = {part: None}
+            inert: dict[tuple, list[tuple[Action, tuple]]] = {}
+            leaving: dict[int, tuple[tuple, Action, tuple]] = {}
+            queue = deque([part])
+            while queue:
+                current = queue.popleft()
+                config = list(starts[0])
+                for position, value in zip(places, current):
+                    config[position] = value
+                inert[current] = []
+                for action, successor in successors(tuple(config), stuttering.steps[number]):
+                    target = tuple(successor[position] for position in places)
+                    if classes[target] != home:
+                        leaving.setdefault(classes[target], (current, action, target))
+                        continue
+                    inert[current].append((action, target))
+                    if target not in parents:
+                        parents[target] = (current, action)
+                        queue.append(target)
+            found = list(leaving.values())
+            repeating: dict[str, tuple[tuple, Action, tuple]] = {}
+            for component in components(inert, lambda node: [target for _, target in inert[node]]):
+                for node in component:
+                    for action, target in inert[node]:
+                        if target in component and (len(component) > 1 or target == node):
+                            repeating.setdefault(action.label, (node, action, target))
+            result = []
+            for source, action, target in [*found, *repeating.values()]:
+                path: list[tuple[Action, tuple]] = []
+                node = source
+                while (parent := parents[node]) is not None:
+                    path.append((parent[1], node))
+                    node = parent[0]
+                result.append((list(reversed(path)), action, target))
+            exits_of[(number, part)] = result
+            return result
+
+        def follow(config: tuple, action: Action, source: tuple, before: list[Move], queue: deque) -> bool:
+            """Applies an action in the configuration that the moves before it lead to, or returns False once the configurations pass the limit."""
             transition = action.origin
-            if action.machine and transition.source != assignment[action.machine]:
-                continue
+            assignment = system.assignment(source)
             opening, after, overflowing = enable(action, assignment)
             if not opening:
-                continue
+                return True
             for counter in overflowing:
                 key = (counter, transition.line)
                 if key not in reported_overflow and not module.imported(transition.line):
@@ -2224,16 +2478,15 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
                         )
                     )
             if overflowing:
-                continue
-            successor = tuple(after.get(name, value) for name, value in zip(names, config))
+                return True
+            successor = tuple(after.get(name, value) for name, value in zip(names, source))
             if reduction is not None:
                 # A configuration whose imported part acts like that of a configuration already found stands for it.
                 successor = representatives.setdefault(reduction.key(successor), successor)
             behind.setdefault(successor, []).append(config)
             system.ahead.setdefault(config, []).append((action.label, successor))
-            read = set(action.free) | set(module.choices)
-            chosen = tuple(sorted((name, value) for name, value in {**opening[0], **assignment}.items() if name in read))
-            system.moves.setdefault(config, []).append(Move(positions[id(action)], successor, chosen))
+            move = Move(positions[id(action)], successor, chosen_of(action, opening, assignment), tuple(before))
+            system.moves.setdefault(config, []).append(move)
             for position, (invariant, formula, enums) in enumerate(mixed):
                 if position in broken:
                     continue
@@ -2249,7 +2502,8 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
                     result = {**scope, **assignment, **after}
                     if enums <= result.keys() and not evaluate(formula, result, {}, index):
                         broken.add(position)
-                        path = action.label if seen[config] is None else f"{describe_path(config)} -> {action.label}"
+                        taken = [*(actions[step.action].label for step in before), action.label]
+                        path = " -> ".join(taken) if seen[config] is None else " -> ".join([describe_path(config), *taken])
                         findings.append(
                             Finding(
                                 "INVARIANT_VIOLATED",
@@ -2259,8 +2513,8 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
                                 subject=(invariant.name,),
                                 witness=Witness(
                                     result,
-                                    [*system.labels(config), action.label],
-                                    [*system.route(config), system.step(system.moves[config][-1])],
+                                    [*system.labels(config), *taken],
+                                    [*system.route(config), *(system.step(step) for step in unfold([move]))],
                                 ),
                             )
                         )
@@ -2270,7 +2524,76 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
                 steps[successor] = action.label
                 queue.append(successor)
                 if len(seen) > SYSTEM_LIMIT:
-                    return findings + solved()
+                    return False
+            return True
+
+        while queue:
+            config = queue.popleft()
+            assignment = system.assignment(config)
+            for position, (invariant, formula) in enumerate(watched):
+                if position not in violated and not evaluate(formula, assignment, {}, index):
+                    violated.add(position)
+                    findings.append(
+                        Finding(
+                            "INVARIANT_VIOLATED",
+                            f"invariant {invariant.name} over machine states fails after: {describe_path(config)} ({describe(assignment)})",
+                            invariant.line,
+                            subject=(invariant.name,),
+                            witness=system.witness(config, assignment),
+                        )
+                    )
+            for action in actions:
+                if id(action) in inner or (action.machine and action.origin.source != assignment[action.machine]):
+                    continue
+                if not follow(config, action, config, [], queue):
+                    return False
+            if stuttering is None:
+                continue
+            for number, (positions_of_part, _) in enumerate(stuttering.parts):
+                if not stuttering.steps[number]:
+                    continue
+                part = tuple(config[position] for position in positions_of_part)
+                for path, action, _ in part_exits(number, part):
+                    source = config
+                    before = []
+                    for step, reached in path:
+                        stepping = system.assignment(source)
+                        opening, _, _ = enable(step, stepping)
+                        changed = list(source)
+                        for position, value in zip(positions_of_part, reached):
+                            changed[position] = value
+                        source = tuple(changed)
+                        before.append(Move(positions[id(step)], source, chosen_of(step, opening, stepping)))
+                    if not follow(config, action, source, before, queue):
+                        return False
+        return True
+
+    def restart(chosen: list[tuple]) -> None:
+        """Forgets the configurations that an enumeration found, keeping the chosen starts and the findings about the solver."""
+        seen.clear()
+        seen.update(dict.fromkeys(chosen))
+        steps.clear()
+        behind.clear()
+        system.ahead.clear()
+        system.moves.clear()
+        violated.clear()
+        broken.clear()
+        reported_overflow.clear()
+        findings[explored:] = [finding for finding in findings[explored:] if id(finding) in unsure]
+
+    observed_mixed = [enums for _, _, enums in mixed]
+    reduction = imported_reduction(module, names, rigid, actions, starts, observed_mixed, successors, reads) if seen else None
+    if not explore(reduction):
+        # Fixed values that no statement names stand for each other, so one start of the starts that swapping them relates is enough.
+        swaps = interchangeable(module, index) if rigid else {}
+        chosen = [start for start in starts if first_of_swaps(start[len(start) - len(rigid) :], swaps)]
+        # Imported events that change no value the module reads can still tell apart the classes of the first grouping.
+        stuttering = imported_reduction(module, names, rigid, actions, chosen, observed_mixed, successors, reads, True) if chosen else None
+        if stuttering is None and len(chosen) == len(starts):
+            return findings + solved()
+        restart(chosen)
+        if not explore(stuttering):
+            return findings + solved()
     for number, machine in enumerate(machines):
         if machine.replica or module.imported(machine.line):
             continue

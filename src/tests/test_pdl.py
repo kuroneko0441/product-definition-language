@@ -22,8 +22,12 @@ from pdl.checks import (
     check_system,
     compile_text,
     entering,
+    first_of_swaps,
+    interchangeable,
     kind_level,
     open_worlds,
+    stuttered,
+    stuttering_classes,
     without_unread_imports,
 )
 from pdl.cli import check_consistency, main
@@ -5838,7 +5842,10 @@ class ImportedReductionTest(unittest.TestCase):
         narrowed = text + "assume same: all s in Tile: all t in Tile: s.shade = t.shade\n"
         with mock.patch("pdl.checks.SYSTEM_LIMIT", 50):
             self.assertEqual([f.kind for f in check(parse_module(narrowed))], [])
-            self.assertEqual([f.kind for f in check(parse_module(text))], ["TOO_LARGE"])
+            # The shades that no statement names stand for each other, which also keeps the combinations under the limit.
+            self.assertEqual([f.kind for f in check(parse_module(text))], [])
+            with mock.patch("pdl.checks.interchangeable", return_value={}):
+                self.assertEqual([f.kind for f in check(parse_module(text))], ["TOO_LARGE"])
         system = analyze(parse_module(narrowed)).system
         assert system is not None
         self.assertEqual(len({config[-3:] for config in system.seen}), 5)
@@ -5866,6 +5873,99 @@ class ImportedReductionTest(unittest.TestCase):
 
     def test_diff_compares_the_states_of_the_machines_of_the_module(self):
         self.assertEqual(reached(self.parse(ALARMED)), {"Alarm": {"Off", "On"}})
+
+    def test_imported_events_that_change_no_read_value_are_taken_first_once_the_states_pass_the_limit(self):
+        suspended = MEMBERS.replace("Gate = Closed & Member != Withdrawn", "Gate = Closed & Member = Suspended")
+        extra = "inv quiet: Alarm = On => Gate = Open\nprop calm: always Alarm = On => eventually Alarm = Off\n"
+        extra += "Alarm.Panic @Guard {\n    Alarm = On & Gate = Closed => Alarm' = Off\n    else reject\n}\n"
+        module = self.parse(ALARMED + extra, suspended)
+        with mock.patch("pdl.checks.imported_reduction", return_value=None):
+            plain = [(f.kind, f.message) for f in check(module)]
+        # The gate opens only for a suspended member, so each state of the gate stands for both a normal and a suspended member.
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 9):
+            found = check(module)
+            system = analyze(module).system
+            assert system is not None
+            self.assertEqual(len(system.seen), 8)
+            self.assertEqual(generate(module).scenarios[2].steps[:2], [Step("Suspend", "Member", ["Keeper"], {}), Step("Open", "Gate", ["Keeper"], {})])
+            with mock.patch("pdl.checks.imported_reduction", return_value=None):
+                self.assertEqual([f.kind for f in check(module)], ["TOO_LARGE", "INVARIANT_VIOLATED", "TOO_LARGE"])
+        self.assertEqual([(f.kind, f.message) for f in found], plain)
+        self.assertIn("Member: Resume, Member: Suspend can repeat forever", found[1].message)
+        self.assertEqual(found[0].witness.path if found[0].witness else [], ["Member: Suspend", "Gate: Open", "Alarm: Ring", "Gate: Close"])
+
+    def test_an_imported_event_that_cannot_repeat_is_not_a_reason_to_stall(self):
+        once = MEMBERS.replace("Gate = Closed & Member != Withdrawn", "Gate = Closed & Member = Suspended")
+        once = once.replace("Member = Suspended => Member' = Normal", "Member = Suspended & Member = Normal => Member' = Normal")
+        extra = "prop calm: always Alarm = On => eventually Alarm = Off\n"
+        module = self.parse(ALARMED + extra, once)
+        with mock.patch("pdl.checks.imported_reduction", return_value=None):
+            plain = [(f.kind, f.message) for f in check(module)]
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 8):
+            found = [(f.kind, f.message) for f in check(module)]
+            with mock.patch("pdl.checks.imported_reduction", return_value=None):
+                self.assertIn("TOO_LARGE", [f.kind for f in check(module)])
+        self.assertEqual(found, plain)
+        self.assertTrue(found[-1][1].endswith("because Gate: Close, Gate: Open can repeat forever"))
+
+    def test_a_class_splits_by_whether_it_can_stay_forever(self):
+        # a and b step into c through a step that keeps their label, and d reaches c too but can also step to itself forever.
+        edges = {("a",): [("b",)], ("b",): [("c",)], ("c",): [], ("d",): [("d",), ("c",)]}
+        labels = {("a",): (0,), ("b",): (0,), ("c",): (1,), ("d",): (0,)}
+        classes, diverging = stuttered(list(edges), edges, labels)
+        self.assertEqual(classes[("a",)], classes[("b",)])
+        self.assertNotEqual(classes[("a",)], classes[("d",)])
+        self.assertEqual(diverging, {("d",)})
+
+    def test_alike_parts_of_different_fixed_values_share_a_class(self):
+        # A part moves from far to near and then to zero, which alone shows done, and its last position is fixed.
+        following = {"far": ("near", "no"), "near": ("zero", "yes")}
+
+        def successors(config, steps):
+            if config[0] in following:
+                yield None, (*following[config[0]], config[2])
+
+        starts = [("far", "no", "x"), ("near", "no", "y"), ("far", "no", "z")]
+        hidden = stuttering_classes([0, 1, 2], starts, [], set(), {2}, successors)
+        self.assertEqual(len(hidden), 8)
+        self.assertEqual(len(set(hidden.values())), 1)
+        shown = stuttering_classes([0, 1, 2], starts, [], {1}, {2}, successors)
+        self.assertEqual(len(set(shown.values())), 2)
+        self.assertEqual(shown[("far", "no", "x")], shown[("near", "no", "y")])
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 2):
+            self.assertEqual(stuttering_classes([0, 1, 2], starts, [], {1}, {2}, successors), {})
+
+    def test_fixed_values_that_no_statement_names_count_once_for_each_way_they_compare(self):
+        text = "module lamps\nactor Clerk\nKind : {A, B, C, D}\n"
+        text += "Lamp key (id) passive {\n    id: Text\n    kind: Kind fixed\n}\nSwitch key (id) passive {\n    id: Text\n    kind: Kind fixed\n}\n"
+        text += "scope Lamp 1\nscope Switch 1\nLight of Lamp : {Off, On} init Off cyclic\n"
+        text += "Light.Toggle @Clerk {\n    Light = Off & (some s in Switch: s.kind = this.kind) => Light' = On\n    Light = On => Light' = Off\n    else reject\n}\n"
+        text += "prop lit: reachable some l in Lamp: l.Light = On\n"
+        module = parse_module(text)
+        self.assertEqual(check(module), [])
+        # The lamp and the switch share a kind or not, so 2 of the 16 starts stand for all of them.
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 10):
+            self.assertEqual(check(module), [])
+            system = analyze(module).system
+            assert system is not None
+            self.assertEqual(sorted(config[-2:] for config in system.seen if system.seen[config] is None), [("A", "A"), ("A", "B")])
+        # A value that a statement names stays apart from the others, which still stand for each other.
+        named = parse_module(text.replace("s.kind = this.kind", "s.kind = this.kind & this.kind != D"))
+        with mock.patch("pdl.checks.SYSTEM_LIMIT", 10):
+            self.assertEqual(check(named), [])
+            system = analyze(named).system
+            assert system is not None
+            starts = sorted(config[-2:] for config in system.seen if system.seen[config] is None)
+            self.assertEqual(starts, [("A", "A"), ("A", "B"), ("A", "D"), ("D", "A"), ("D", "D")])
+
+    def test_values_that_a_statement_lists_together_are_swapped_only_with_each_other(self):
+        text = "module kinds\nKind : {A, B, C, D, E}\nItem key (id) passive {\n    id: Text\n    kind: Kind fixed\n}\nscope Item 2\n"
+        text += "assume listed: all i in Item: i.kind in {A, B, C} | i.kind = E\n"
+        expanded, _ = expand(parse_module(text))
+        swaps = interchangeable(expanded, Index(expanded))
+        self.assertEqual(swaps, {"A": ["A", "B", "C"], "B": ["A", "B", "C"], "C": ["A", "B", "C"]})
+        self.assertTrue(first_of_swaps(["E", "A", "D", "B"], swaps))
+        self.assertFalse(first_of_swaps(["B", "A"], swaps))
 
     def test_an_unreachable_own_state_stays_unreachable(self):
         never = ALARMED.replace("Alarm = Off & Gate = Open", "Alarm = Off & Gate = Open & Gate = Closed")

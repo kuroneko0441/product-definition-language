@@ -426,6 +426,13 @@ class Assertion:
 
 
 @dataclass
+class Mentions:
+    named: set[str]
+    # The sets of values that an `in` lists, by each value in them.
+    listed: dict[str, set[frozenset[str]]]
+
+
+@dataclass
 class Module:
     name: str
     label: str = ""
@@ -468,6 +475,8 @@ class Module:
     closures: dict[Path, "Module"] = field(default_factory=dict)
     # The combinations of actor, action, and entity whose rules an imported file checks, so the importing module leaves them out.
     settled: set[tuple[str, str, str]] = field(default_factory=set)
+    # The texts that the statements name alone and the sets of values that they list, which expansion records before it spells out comparisons value by value.
+    mentions: Mentions | None = None
 
     def locate(self, line: int) -> tuple[Path | None, int]:
         for offset, path in reversed(self.sources):
