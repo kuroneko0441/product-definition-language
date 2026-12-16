@@ -3541,6 +3541,22 @@ class EntitySliceTest(unittest.TestCase):
         self.assertEqual(module.entities[0].field_labels, {"id": "주문 번호"})
         self.assertEqual([f for f in check(module) if f.blocking], [])
 
+    def test_a_slice_that_arrives_through_an_import_of_an_import_joins_the_entity_imported_directly(self):
+        graded = 'module graded\nimport "common.pdl"\nGrade : {Gold, Plain}\nOrder key (id) passive { id: Text\ngrade: Grade }\n'
+        middle = 'module middle\nimport "common.pdl"\nimport "graded.pdl"\n'
+        text = (
+            "Line key (id) passive {\nid: Text\norder: Order fixed\n}\nscope Line 1\nscope Order 1\n"
+            "derive LineGrade of Line : Grade from Order.grade\n"
+            'Flow of Line : {Open, Done} init Open final {Done}\n'
+            "Flow.Finish @Clerk {\nFlow = Open & this.order.grade = Gold => Flow' = Done\nelse reject\n}\n"
+        )
+        files = {"common": SHARED_ORDER, "graded": graded, "middle": middle}
+        for imports in ('import "common.pdl"\nimport "middle.pdl"\n', 'import "middle.pdl"\nimport "common.pdl"\n'):
+            module = self.parse(f"module m\n{imports}{text}", **files)
+            self.assertEqual([f for f in check(module) if f.blocking], [])
+            [order] = [entity for entity in module.entities if entity.name == "Order"]
+            self.assertEqual(order.fields, [("id", "Text"), ("grade", "Grade")])
+
     def test_the_duplicate_of_an_imported_slice_is_reported_in_the_importing_module(self):
         text = 'module m\nimport "common.pdl"\nOrder key (id) passive { id: Day }\n'
         [finding] = [f for f in check(self.parse(text, common=SHARED_ORDER)) if f.blocking]
