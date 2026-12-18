@@ -10,7 +10,6 @@ from .kernel import Action, Assign
 from .model import (
     And,
     Atom,
-    Call,
     Can,
     Count,
     Eventually,
