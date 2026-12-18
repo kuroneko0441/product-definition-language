@@ -2575,7 +2575,7 @@ def check_system(module: Module, index: Index, force: bool = False) -> list[Find
         queue = deque(seen)
         representatives: dict[tuple, tuple] = {} if reduction is None else {reduction.key(config): config for config in seen}
         stuttering = reduction if reduction is not None and reduction.stuttering else None
-        inner = set() if stuttering is None else {id(action) for steps in stuttering.steps for action in steps}
+        inner = set() if stuttering is None else {id(action) for part_steps in stuttering.steps for action in part_steps}
         exits_of: dict[tuple[int, tuple], list[tuple[list[tuple[Action, tuple]], Action, tuple]]] = {}
 
         def part_exits(number: int, part: tuple) -> list[tuple[list[tuple[Action, tuple]], Action, tuple]]:
