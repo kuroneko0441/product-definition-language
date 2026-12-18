@@ -20,7 +20,6 @@ from .model import (
     TIME_ACTOR,
     And,
     Atom,
-    Call,
     Can,
     Count,
     Derivation,
