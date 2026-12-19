@@ -23,6 +23,8 @@ pdl build pdl/ --require poc        # builds every module that has no contradict
 pdl check pdl/ --format json        # prints the findings as JSON and writes nothing
 pdl consistency pdl/                # compares the modules of one product definition
 pdl scenarios pdl/                  # lists event sequences that test every clause and refusal
+pdl scenarios pdl/ --output scenarios.json   # writes the scenarios as a snapshot for an app to replay
+pdl scenarios pdl/ --check scenarios.json    # fails when the snapshot differs from the product definition
 pdl diff pdl/ --base HEAD           # reports what changed since a git revision, with incompatible stored texts
 pdl stored pdl/ --output stored.json     # writes the stored texts as a snapshot for an app
 pdl stored pdl/ --check stored.json      # fails when the snapshot differs from the product definition

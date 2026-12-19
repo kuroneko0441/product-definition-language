@@ -4,6 +4,7 @@ import argparse
 import json
 import sys
 import tempfile
+from collections.abc import Callable
 from dataclasses import asdict
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -12,7 +13,8 @@ from .checks import DEFAULT_LEVEL, LEVELS, Finding, achieved, compile_text
 from .diff import ModuleDiff, Unreadable, checkout, compare_trees
 from .model import Design, Module
 from .narrate import narrate, narrate_outcome, narrate_refusal
-from .scenarios import Scenario, generate
+from .scenarios import Scenario, ScenarioSet, generate
+from .scenarios import differences as scenario_differences, record as scenario_snapshot
 from .stored import differences, snapshot
 from .syntax import PdlSyntaxError, parse
 from .project import beside, compare, load
@@ -124,8 +126,8 @@ def scenario_record(scenario: Scenario, names: Names, language: str) -> dict:
     return {**asdict(scenario), "run": scenario.run or None, "narrative": narrative}
 
 
-def list_scenarios(paths: list[Path], options: argparse.Namespace) -> bool:
-    records = []
+def generate_scenarios(paths: list[Path]) -> tuple[list[tuple[Path, Module, ScenarioSet]], bool]:
+    generated = []
     clean = True
     for path in expand(paths):
         try:
@@ -138,9 +140,62 @@ def list_scenarios(paths: list[Path], options: argparse.Namespace) -> bool:
             print(f"{error.path or path}:{error.line}: HOLE SYNTAX {error.message}")
             clean = False
             continue
-        if not isinstance(module, Module):
-            continue
-        generated = generate(module)
+        if isinstance(module, Module):
+            generated.append((path, module, generate(module)))
+    return generated, clean
+
+
+def read_snapshot(path: Path) -> dict | None:
+    try:
+        expected = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        print(f"{path}: cannot read the snapshot: {error}", file=sys.stderr)
+        return None
+    if not isinstance(expected, dict):
+        print(f"{path}: cannot read the snapshot: it is not a JSON object", file=sys.stderr)
+        return None
+    return expected
+
+
+def write_or_check(text: str, actual: dict, options: argparse.Namespace, differences: Callable[[dict, dict], list[str]]) -> bool:
+    """Compares the snapshot of --check with the product definition, or writes the snapshot to --output or prints it."""
+    if options.check:
+        expected = read_snapshot(options.check)
+        if expected is None:
+            return False
+        found = differences(expected, actual)
+        for line in found:
+            print(line)
+        print(f"{options.check}: {'differs from the product definition' if found else 'matches the product definition'}")
+        return not found
+    if options.output:
+        options.output.write_text(text, encoding="utf-8")
+        print(f"{options.output}: written")
+    else:
+        print(text, end="")
+    return True
+
+
+def export_scenarios(generated: list[tuple[Path, Module, ScenarioSet]], options: argparse.Namespace) -> bool:
+    owners: dict[str, Path] = {}
+    clean = True
+    for path, module, _ in generated:
+        if module.name in owners:
+            print(f"{path}: INCONSISTENT the module {module.name} is also declared in {owners[module.name]}")
+            clean = False
+        owners.setdefault(module.name, path)
+    if not clean:
+        return False
+    actual = scenario_snapshot([scenarios for _, _, scenarios in generated])
+    return write_or_check(json.dumps(actual, ensure_ascii=False, indent=2) + "\n", actual, options, scenario_differences)
+
+
+def list_scenarios(paths: list[Path], options: argparse.Namespace) -> bool:
+    generated_sets, clean = generate_scenarios(paths)
+    if options.output or options.check:
+        return clean and export_scenarios(generated_sets, options)
+    records = []
+    for path, module, generated in generated_sets:
         names = Names(module, options.language)
         scenarios = [scenario_record(scenario, names, options.language) for scenario in generated.scenarios]
         records.append({"path": str(path), "module": module.name, "enumerated": generated.enumerated, "scenarios": scenarios})
@@ -226,24 +281,7 @@ def export_stored(options: argparse.Namespace) -> bool:
         print(conflict)
     if definition.errors or definition.unreadable or result.conflicts:
         return False
-    text = json.dumps(result.record(), ensure_ascii=False, indent=2) + "\n"
-    if options.check:
-        try:
-            expected = json.loads(options.check.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
-            print(f"{options.check}: cannot read the snapshot: {error}", file=sys.stderr)
-            return False
-        found = differences(expected, result.record())
-        for line in found:
-            print(line)
-        print(f"{options.check}: {'differs from the product definition' if found else 'matches the product definition'}")
-        return not found
-    if options.output:
-        options.output.write_text(text, encoding="utf-8")
-        print(f"{options.output}: written")
-    else:
-        print(text, end="")
-    return True
+    return write_or_check(json.dumps(result.record(), ensure_ascii=False, indent=2) + "\n", result.record(), options, differences)
 
 
 def release() -> str:
@@ -257,13 +295,15 @@ def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="pdl")
     parser.add_argument("command", choices=["build", "check", "consistency", "scenarios", "diff", "stored", "reference"])
     parser.add_argument("paths", nargs="*", type=Path)
-    parser.add_argument("--output", type=Path, help="the directory that build writes to, build unless given, or the file that stored writes")
+    parser.add_argument(
+        "--output", type=Path, help="the directory that build writes to, build unless given, or the file that stored or scenarios writes"
+    )
     parser.add_argument("--language", choices=["ko", "en"], default="ko")
     parser.add_argument("--draft", action="store_true")
     parser.add_argument("--format", choices=["text", "json"], default="text")
     parser.add_argument("--require", choices=LEVELS, default=DEFAULT_LEVEL)
     parser.add_argument("--base", help="the git revision that diff compares the paths with")
-    parser.add_argument("--check", type=Path, help="the snapshot that stored compares the product definition with")
+    parser.add_argument("--check", type=Path, help="the snapshot that stored or scenarios compares the product definition with")
     parser.add_argument("--version", action="version", version=f"pdl {release()}")
     options = parser.parse_args(arguments)
     if options.command == "reference":

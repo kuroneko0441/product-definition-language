@@ -684,6 +684,16 @@ A product definition splits into modules that the compiler builds one at a time,
 - A module without a machine has no scenario, and a module whose states pass the enumeration limit is reported without one.
 - `--format json` prints each scenario with its steps, the values at its start and its end, which is `null` for a refusing scenario, the clauses that it applies, its run, and its sentence.
 
+`--output <file>` writes the scenarios of every module as one JSON snapshot, and `--check <file>` compares a snapshot with the product definition, names each module and scenario that differs, and fails when one does. An app commits the snapshot and replays each scenario against its implementation, so a test of the app needs neither the product definition nor the compiler:
+
+- The snapshot maps each module name to `enumerated` and its `scenarios`. Each scenario has its `steps`, each with an `event`, a `machine`, the `actors` that may cause it, and the `chosen` parameter and free values, and the values at its `start` and its `end`.
+- The snapshot leaves out lines, run names, and sentences, and a scenario takes the same path wherever the module declares its statements, so an edit to comments, labels, or the order of declarations keeps the snapshot.
+- A step names an event by its `machine` and `event`, and an event without a machine by its `event` alone. The machine of an instance copy is written as `<Instance>.<Machine>`, such as `Order1.Flow` for the copy of `Flow` that belongs to `Order1`.
+- A replay sets up the values at the start, sends the steps as requests of the app, and compares the values of the app with the end, or checks that the app refuses the last step and keeps its values. The app maps each event to its request and each state to the text it stores, which the snapshot of `pdl stored` gives, and fails a replay with an event that it does not map.
+- Two modules of one name are `INCONSISTENT`, and the command fails without writing.
+
+A passing replay shows that the app agrees with the product definition on the steps of the scenarios. It does not check other paths, a module without scenarios, the outcome of two events that happen together, which `RACE` reports, or the calculation of a computed value, and it relies on the code of the app that reads its stored data as the values of the module.
+
 ## Complete example
 
 The following module builds clean:

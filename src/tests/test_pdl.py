@@ -40,7 +40,7 @@ from pdl.model import TIME_ACTOR
 from pdl.narrate import Teller, narrate, narrate_refusal
 from pdl.prose import Names, has_final_consonant
 from pdl.diff import compare_trees, reached
-from pdl.scenarios import generate
+from pdl.scenarios import differences as snapshot_differences, generate, record as snapshot_record
 from pdl.project import beside, compare, load
 from pdl.render import contradicts, decision_tables, distinguishing, render, render_design
 from pdl import syntax
@@ -5332,6 +5332,97 @@ class ScenarioTest(unittest.TestCase):
                 main(["scenarios", str(path), "--format", "json"])
             record = json.loads(output.getvalue())[0]
             self.assertEqual((record["module"], len(record["scenarios"]), record["scenarios"][-1]["run"]), ("m", 4, None))
+
+    def test_moving_a_declaration_keeps_the_scenarios(self):
+        text = (CASES / "booking-without-guard" / "booking.pdl").read_text(encoding="utf-8")
+        confirm = "Booking.Confirm @Staff {\n    Booking = Requested => Booking' = Confirmed\n    else reject\n}\n"
+        moved = text.replace(confirm, "", 1).replace("\ninv ", f"\n{confirm}\ninv ", 1)
+        self.assertNotEqual(moved, text)
+        self.assertEqual(snapshot_record([generate(parse_module(moved))]), snapshot_record([generate(parse_module(text))]))
+
+
+class ScenarioSnapshotTest(unittest.TestCase):
+    def run_scenarios(self, *arguments: str) -> tuple[int, str]:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = main(["scenarios", *arguments])
+        return code, output.getvalue()
+
+    def test_the_snapshot_is_written_and_checked_against_the_definition(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "m.pdl").write_text(RACING, encoding="utf-8")
+            snapshot = root / "scenarios.json"
+            self.assertEqual(self.run_scenarios(str(root / "m.pdl"), "--output", str(snapshot)), (0, f"{snapshot}: written\n"))
+            record = json.loads(snapshot.read_text(encoding="utf-8"))
+            self.assertEqual(list(record["modules"]), ["m"])
+            self.assertEqual((record["modules"]["m"]["enumerated"], len(record["modules"]["m"]["scenarios"])), (True, 4))
+            self.assertIn(
+                {
+                    "steps": [{"event": "Confirm", "machine": "Booking", "actors": ["Staff"], "chosen": {}}],
+                    "start": {"Booking": "Requested", "Lamp": "Off"},
+                    "end": None,
+                },
+                [{**entry, "steps": entry["steps"][-1:]} for entry in record["modules"]["m"]["scenarios"] if entry["end"] is None],
+            )
+            self.assertEqual(self.run_scenarios(str(root), "--check", str(snapshot)), (0, f"{snapshot}: matches the product definition\n"))
+
+    def test_wording_comments_and_order_leave_the_snapshot_unchanged(self):
+        changed = (
+            RACING.replace("actor Staff\n", "# who confirms\nactor Staff\n")
+            .replace('Booking.Confirm "예약 확정"', 'Booking.Confirm "확정"')
+            .replace("Booking.Cancel @Customer", "Booking.Close @Customer")
+            .replace("Booking.Cancel \"예약 취소\"", "Booking.Close \"예약 취소\"")
+        )
+        before = snapshot_record([generate(parse_module(RACING))])
+        self.assertEqual(snapshot_record([generate(parse_module(changed.replace("Close", "Cancel")))]), before)
+        self.assertNotEqual(snapshot_record([generate(parse_module(changed))]), before)
+
+    def test_a_changed_guard_fails_the_check_and_names_each_scenario(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "m.pdl").write_text(RACING, encoding="utf-8")
+            snapshot = root / "scenarios.json"
+            self.run_scenarios(str(root), "--output", str(snapshot))
+            (root / "m.pdl").write_text(RACING.replace("Booking = Requested | Booking = Confirmed =>", "Booking = Requested =>"), encoding="utf-8")
+            code, output = self.run_scenarios(str(root), "--check", str(snapshot))
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "m: only in the snapshot: Booking = Requested & Lamp = Off -> Booking.Confirm @Staff, Booking.Cancel @Customer"
+            " -> Booking = Cancelled & Lamp = Off\n",
+            output,
+        )
+        self.assertIn("m: only in the definition: Booking = Requested & Lamp = Off -> Booking.Confirm @Staff, Booking.Cancel @Customer -> refused\n", output)
+        self.assertTrue(output.endswith(f"{snapshot}: differs from the product definition\n"))
+
+    def test_a_missing_module_and_the_enumeration_limit_are_named(self):
+        expected = {"modules": {"gone": {"enumerated": True, "scenarios": []}, "m": {"enumerated": True, "scenarios": []}}}
+        actual = {"modules": {"m": {"enumerated": False, "scenarios": []}}}
+        self.assertEqual(
+            snapshot_differences(expected, actual),
+            ["gone: the snapshot has the module and the definition does not", "m: enumerated true in the snapshot, false in the definition"],
+        )
+
+    def test_two_modules_of_one_name_fail(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "a.pdl").write_text(RACING, encoding="utf-8")
+            (root / "b.pdl").write_text(RACING, encoding="utf-8")
+            code, output = self.run_scenarios(str(root), "--output", str(root / "scenarios.json"))
+            written = (root / "scenarios.json").exists()
+        self.assertEqual((code, written), (1, False))
+        self.assertIn(f"{root / 'b.pdl'}: INCONSISTENT the module m is also declared in {root / 'a.pdl'}\n", output)
+
+    def test_an_unreadable_snapshot_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "m.pdl").write_text(RACING, encoding="utf-8")
+            (root / "scenarios.json").write_text("[]", encoding="utf-8")
+            error = io.StringIO()
+            with contextlib.redirect_stderr(error):
+                code, _ = self.run_scenarios(str(root), "--check", str(root / "scenarios.json"))
+        self.assertEqual(code, 1)
+        self.assertIn("cannot read the snapshot", error.getvalue())
 
 
 STORED = RACING.replace('    Booking.Cancelled "취소됨"\n', '    Booking.Cancelled "취소됨" stored "CANCELLED"\n    Booking.Confirmed stored "CONFIRMED"\n')
