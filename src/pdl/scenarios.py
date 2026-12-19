@@ -160,7 +160,7 @@ def refusing(analysis: Analysis, system: System, index: Index, paths: Paths) -> 
         assignment = system.assignment(config)
         accepted = {(system.actions[m.action].machine, system.actions[m.action].origin.event) for m in system.moves.get(config, ())}
         for machine in machines_of(system, analysis.module):
-            if machine.replica or analysis.module.imported(machine.line) or assignment[machine.name] in machine.terminals:
+            if machine.replica or analysis.module.imported(machine.line):
                 continue
             state = assignment[machine.name]
             for event in machine.events:

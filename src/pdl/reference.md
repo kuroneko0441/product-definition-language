@@ -679,7 +679,7 @@ A product definition splits into modules that the compiler builds one at a time,
 `pdl scenarios` writes event sequences for testing an implementation of each module:
 
 - An accepting scenario is the shortest path that ends with a clause in one of its source states. The scenarios together apply every clause of the module in every source state that the module reaches, and the copies of a clause for instances, parameter values, and cases count once.
-- A refusing scenario is the shortest path to a state of a machine that refuses an event, followed by that event. Each state and event that a machine refuses is shown once, and a final state, an instance after the first, and an imported machine are left out.
+- A refusing scenario is the shortest path to a state of a machine that refuses an event, followed by that event. Each state and event that a machine refuses is shown once, including a final state, and an instance after the first and an imported machine are left out.
 - Each scenario names the actor of each step, the parameter values and the free values that its guard reads, and the values that change. An accepting scenario that names no instance copy, reads no free value other than a parameter, and gives no fixed field is also written as a run of several machines, which `run` replays.
 - A module without a machine has no scenario, and a module whose states pass the enumeration limit is reported without one.
 - `--format json` prints each scenario with its steps, the values at its start and its end, which is `null` for a refusing scenario, the clauses that it applies, its run, and its sentence.

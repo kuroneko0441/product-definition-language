@@ -5298,10 +5298,17 @@ class ScenarioTest(unittest.TestCase):
         replayed = check(parse_module(text.replace("\ntext {", f"\n{runs}\ntext {{", 1)))
         self.assertEqual([f for f in replayed if f.kind == "SCENARIO_FAILED"], [])
 
-    def test_a_refusal_is_shown_once_for_each_state_and_event(self):
+    def test_a_refusal_is_shown_once_for_each_state_and_event_including_a_final_state(self):
         plan = generate(parse_module(RACING))
-        refused = [(scenario.steps[-1].machine, scenario.steps[-1].event, len(scenario.steps)) for scenario in plan.scenarios if scenario.end is None]
-        self.assertEqual(refused, [("Booking", "Confirm", 2)])
+        refused = [[(step.machine, step.event) for step in scenario.steps] for scenario in plan.scenarios if scenario.end is None]
+        self.assertEqual(
+            refused,
+            [
+                [("Booking", "Cancel"), ("Booking", "Confirm")],
+                [("Booking", "Cancel"), ("Booking", "Cancel")],
+                [("Booking", "Confirm"), ("Booking", "Confirm")],
+            ],
+        )
         self.assertEqual(
             narrate_refusal(plan.scenarios[-1].steps, Names(parse_module(RACING), "ko"), "ko"),
             "직원의 '예약 확정' 순서로 진행한 뒤 직원의 '예약 확정'을 요청하면 처리되지 않는다.",
@@ -5325,13 +5332,13 @@ class ScenarioTest(unittest.TestCase):
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 self.assertEqual(main(["scenarios", str(path)]), 0)
-            self.assertIn("m: 4 scenarios\n  1. 직원의 '예약 확정' → 고객의 '예약 취소' 순서로 진행하면 예약이 '취소됨'인 상태가 된다.\n", output.getvalue())
+            self.assertIn("m: 6 scenarios\n  1. 직원의 '예약 확정' → 고객의 '예약 취소' 순서로 진행하면 예약이 '취소됨'인 상태가 된다.\n", output.getvalue())
             self.assertIn("     run scenario_1: Booking = Requested & Lamp = Off -> Booking.Confirm, Booking.Cancel", output.getvalue())
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 main(["scenarios", str(path), "--format", "json"])
             record = json.loads(output.getvalue())[0]
-            self.assertEqual((record["module"], len(record["scenarios"]), record["scenarios"][-1]["run"]), ("m", 4, None))
+            self.assertEqual((record["module"], len(record["scenarios"]), record["scenarios"][-1]["run"]), ("m", 6, None))
 
     def test_moving_a_declaration_keeps_the_scenarios(self):
         text = (CASES / "booking-without-guard" / "booking.pdl").read_text(encoding="utf-8")
@@ -5356,7 +5363,7 @@ class ScenarioSnapshotTest(unittest.TestCase):
             self.assertEqual(self.run_scenarios(str(root / "m.pdl"), "--output", str(snapshot)), (0, f"{snapshot}: written\n"))
             record = json.loads(snapshot.read_text(encoding="utf-8"))
             self.assertEqual(list(record["modules"]), ["m"])
-            self.assertEqual((record["modules"]["m"]["enumerated"], len(record["modules"]["m"]["scenarios"])), (True, 4))
+            self.assertEqual((record["modules"]["m"]["enumerated"], len(record["modules"]["m"]["scenarios"])), (True, 6))
             self.assertIn(
                 {
                     "steps": [{"event": "Confirm", "machine": "Booking", "actors": ["Staff"], "chosen": {}}],
