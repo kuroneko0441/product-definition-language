@@ -2,6 +2,20 @@
 
 This file records the notable changes of each release of the product definition language (PDL) compiler. Each release is tagged `v<version>` in the Git repository.
 
+## 0.17.0 - 2026-12-20
+
+This release adds the following feature:
+
+- `pdl scenarios <paths> --output <file>` writes the scenarios of every module as one JSON snapshot, and `--check <file>` names each module and scenario that differs from the product definition and fails when one does. An app commits the snapshot and replays each scenario against its requests, so its tests need neither the product definition nor the compiler. The snapshot leaves out lines, run names, and sentences, so an edit to comments or labels keeps it, and two modules of one name are `INCONSISTENT`.
+
+This release changes the following behavior:
+
+- The refusing scenarios include the events that a final state refuses, so an app replays the refusals that a final state guarantees.
+
+This release fixes the following problem:
+
+- A scenario takes the same path wherever the module declares its statements. Moving the declaration of an event picked a different path of the same length before, so the scenarios changed although the module did not.
+
 ## 0.16.0 - 2026-12-16
 
 This release changes the following behavior:
